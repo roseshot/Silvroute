@@ -11,9 +11,15 @@ use shadowsocks_service::{
 };
 use tokio::sync::{mpsc as async_mpsc, oneshot};
 
+pub(crate) struct ConnectionInfo {
+    pub(crate) started: std::time::Instant,
+    pub(crate) tunnel: Option<crate::tun_ingress::TunnelInfo>,
+    pub(crate) protected: bool,
+}
+
 pub enum Event {
-    Ready(Arc<FlowStat>),
-    Reconnected(Arc<FlowStat>),
+    Ready(Arc<FlowStat>, ConnectionInfo),
+    Reconnected(Arc<FlowStat>, ConnectionInfo),
     Reconnecting(String),
     #[cfg(target_os = "linux")]
     Blocked(String),
@@ -233,12 +239,17 @@ impl Worker {
                                 guard.set_tunnel(Some(index)).map_err(|error| error.to_string())?;
                             }
                             let flow = generation.outbound.context.flow_stat();
+                            let info = ConnectionInfo {
+                                started: std::time::Instant::now(),
+                                tunnel: generation.tunnel.clone(),
+                                protected: generation_tun.kill_switch,
+                            };
                             recovering = false;
                             attempts = 0;
                             let event = if first {
-                                Event::Ready(flow)
+                                Event::Ready(flow, info)
                             } else {
-                                Event::Reconnected(flow)
+                                Event::Reconnected(flow, info)
                             };
                             if sender.send(event).is_err() {
                                 return Ok(GenerationExit::Stop);
@@ -492,12 +503,16 @@ mod tests {
         .unwrap();
         let ready = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
         let previous_flow = match ready {
-            Event::Ready(flow) => flow,
+            Event::Ready(flow, info) => {
+                assert!(info.tunnel.is_none());
+                assert!(!info.protected);
+                flow
+            }
             Event::Finished(result) => panic!("Worker exited before readiness: {result:?}"),
             #[cfg(target_os = "linux")]
             Event::Blocked(reason) => panic!("Unexpected blocked state: {reason}"),
             Event::Switched(..)
-            | Event::Reconnected(_)
+            | Event::Reconnected(..)
             | Event::Reconnecting(_)
             | Event::LearningReset(_) => {
                 panic!("Unexpected reconnect event before readiness")
@@ -506,7 +521,7 @@ mod tests {
 
         worker.switch(2, profile(8389)).unwrap();
         let reconnected = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
-        let Event::Reconnected(new_flow) = reconnected else {
+        let Event::Reconnected(new_flow, _) = reconnected else {
             panic!("Expected a new core generation");
         };
         assert!(!Arc::ptr_eq(&previous_flow, &new_flow));
@@ -537,7 +552,7 @@ mod tests {
             Default::default(),
         )
         .unwrap();
-        let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
+        let Event::Ready(flow, _) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
         else {
             panic!("Expected initial generation");
         };
@@ -621,7 +636,7 @@ mod tests {
                 Default::default(),
             )
             .unwrap();
-            let Event::Ready(flow) = event(&worker, &mut peak) else {
+            let Event::Ready(flow, _) = event(&worker, &mut peak) else {
                 panic!("Expected ready");
             };
             let mut previous = Arc::downgrade(&flow);
@@ -629,7 +644,7 @@ mod tests {
             settled(cycle, "ready", &mut peak);
             for id in 2..=4 {
                 worker.switch(id, profile(8389)).unwrap();
-                let Event::Reconnected(flow) = event(&worker, &mut peak) else {
+                let Event::Reconnected(flow, _) = event(&worker, &mut peak) else {
                     panic!("Expected reconnect");
                 };
                 assert!(previous.upgrade().is_none());
@@ -678,7 +693,7 @@ mod tests {
                 Default::default(),
             )
             .unwrap();
-            let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
+            let Event::Ready(flow, _) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
             else {
                 panic!("Expected initial generation");
             };
@@ -687,7 +702,7 @@ mod tests {
 
             for id in 2..=4 {
                 worker.switch(id, profile(8389)).unwrap();
-                let Event::Reconnected(flow) =
+                let Event::Reconnected(flow, _) =
                     worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
                 else {
                     panic!("Expected replacement generation");

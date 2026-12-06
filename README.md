@@ -510,3 +510,7 @@ policy routing that rewrite/reuse the mark can interfere with protection.
 Loopback traffic and the listed network-control exceptions remain permitted.
 The test runs in a disposable namespace; real desktop firewall coexistence
 and Windows/macOS protection remain separate acceptance work.
+
+### Desktop interface
+
+Silvroute uses native Iced with the tiny-skia software renderer. The seven-page desktop shell separates Overview, Profiles, Routing, DNS, Network, Diagnostics and Settings. Overview presents the generation's actual bound tunnel address plan, device MTU and physical interface; manual IPv6 configuration is explicitly unverified. Transport counters are sampled at one second intervals and retain at most 60 rate samples. They measure proxy transport, not all host traffic. The session notice history is bounded to 64 entries and is not persisted. System, Light and Dark appearance choices apply to the current GUI session. Connecting remains independent of page navigation and appearance changes. No WebView or GPU backend is added.

@@ -163,3 +163,9 @@ PE/ELF/Mach-O architecture checks. Publish only Silvroute client archives (Windo
 with licenses and example configuration embedded, plus checksums. Users obtain
 standard Shadowsocks servers independently. No Actions artifacts are stored;
 upload only to an incomplete draft release and never publish automatically.
+
+### Desktop GUI foundation
+
+- Native Iced shell with seven navigable pages, palette-aware shared cards and primary/secondary actions, and session appearance selection.
+- Separate state, messages, update handling and page views; generation metadata is delivered with readiness events and cleared on disconnect/recovery.
+- Bound traffic history and recent notice history. Render acceptance on actual Windows, Linux and macOS desktops, iconography and broader accessibility review remain open.

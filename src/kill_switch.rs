@@ -172,7 +172,13 @@ mod tests {
         run(&["link", "set", "silvroute-test", "name", "fixture0"]);
         run(&["link", "set", "fixture0", "up"]);
         run(&[
-            "-6", "addr", "replace", "2001:db8::2/64", "dev", "fixture0", "nodad",
+            "-6",
+            "addr",
+            "replace",
+            "2001:db8::2/64",
+            "dev",
+            "fixture0",
+            "nodad",
         ]);
         for target in targets {
             assert!(send(target, None).is_err());

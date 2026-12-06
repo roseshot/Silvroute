@@ -222,7 +222,18 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TunnelInfo {
+    pub(crate) name: Option<String>,
+    pub(crate) ipv4: String,
+    pub(crate) ipv6: Option<String>,
+    pub(crate) egress: String,
+    pub(crate) mtu: u16,
+    pub(crate) dns_peer: Option<String>,
+}
+
 pub(crate) struct Ingress {
+    pub(crate) info: TunnelInfo,
     pub(crate) run: ListenerRun,
     pub(crate) network_exclusion: Option<u64>,
 }
@@ -402,6 +413,20 @@ mod plane {
             outbound.clone(),
             settings.outbound_interface.trim().to_owned(),
         );
+        let info = TunnelInfo {
+            name: device.tun_name().ok(),
+            ipv4: format!("{}/{}", addresses.local4, settings.prefix),
+            ipv6: addresses.v6.map(|(local, _)| {
+                if settings.automatic {
+                    format!("{local}/64")
+                } else {
+                    format!("{local}/64 (manual; unverified)")
+                }
+            }),
+            egress: settings.outbound_interface.trim().to_owned(),
+            mtu,
+            dns_peer: settings.automatic.then(|| addresses.dns_peer().to_string()),
+        };
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
             #[cfg(any(windows, target_os = "macos"))]
@@ -415,6 +440,7 @@ mod plane {
             }
         });
         Ok(Ingress {
+            info,
             run,
             #[cfg(windows)]
             network_exclusion: luid,

@@ -10,6 +10,7 @@ pub(crate) struct Generation {
     pub(crate) outbound: Arc<Outbound>,
     listeners: Vec<ListenerRun>,
     pub(crate) network_exclusion: Option<u64>,
+    pub(crate) tunnel: Option<crate::tun_ingress::TunnelInfo>,
 }
 impl Generation {
     pub(crate) async fn bind(
@@ -32,9 +33,11 @@ impl Generation {
             listeners.push(crate::dns_engine::relay::bind(addr, relay.clone()).await?);
         }
         let mut network_exclusion = None;
+        let mut tunnel = None;
         if tun.enabled {
             let ingress = crate::tun_ingress::bind(tun, outbound.clone(), relay)?;
             network_exclusion = ingress.network_exclusion;
+            tunnel = Some(ingress.info);
             listeners.push(ingress.run);
         }
         if listeners.is_empty() {
@@ -44,6 +47,7 @@ impl Generation {
             outbound,
             listeners,
             network_exclusion,
+            tunnel,
         })
     }
     pub(crate) async fn run(self) -> io::Result<()> {

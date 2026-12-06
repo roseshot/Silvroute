@@ -13,6 +13,7 @@ pub struct Traffic {
     pub rx: u64,
     pub tx_rate: f64,
     pub rx_rate: f64,
+    pub(crate) history: std::collections::VecDeque<(f64, f64)>,
 }
 
 impl Traffic {
@@ -42,11 +43,15 @@ impl Traffic {
         let (tx, rx) = (source.tx(), source.rx());
         if let Some((at, old_tx, old_rx)) = self.previous {
             let elapsed = now.duration_since(at).as_secs_f64();
-            if elapsed < 0.5 {
+            if elapsed < 1.0 {
                 return;
             }
             self.tx_rate = rate(tx, old_tx, elapsed);
             self.rx_rate = rate(rx, old_rx, elapsed);
+            if self.history.len() == 60 {
+                self.history.pop_front();
+            }
+            self.history.push_back((self.tx_rate, self.rx_rate));
         }
         self.tx = tx;
         self.rx = rx;
@@ -72,7 +77,7 @@ fn rate(current: u64, previous: u64, seconds: f64) -> f64 {
     }
 }
 
-fn units(mut bytes: f64) -> String {
+pub(crate) fn units(mut bytes: f64) -> String {
     for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
         if bytes < 1024.0 || unit == "TiB" {
             return format!("{bytes:.1} {unit}");
@@ -92,6 +97,21 @@ mod tests {
         assert_eq!(rate(10, 100, 1.0), 0.0);
         assert_eq!(rate(100, 0, 0.0), 0.0);
         assert_eq!(units(1024.0), "1.0 KiB");
+    }
+
+    #[test]
+    fn sample_history_is_bounded_and_new_generation_clears_it() {
+        let source = Arc::new(FlowStat::new());
+        let mut traffic = Traffic::default();
+        traffic.attach(source.clone());
+        for _ in 0..75 {
+            traffic.previous = Some((Instant::now() - std::time::Duration::from_secs(2), 0, 0));
+            source.incr_tx(1024);
+            traffic.sample();
+        }
+        assert_eq!(traffic.history.len(), 60);
+        traffic.attach(source);
+        assert!(traffic.history.is_empty());
     }
 
     #[test]

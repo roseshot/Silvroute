@@ -51,7 +51,12 @@ fn main() -> iced::Result {
     iced::application(app::App::new, app::App::update, app::App::view)
         .title("Silvroute")
         .subscription(app::App::subscription)
-        .window_size((760.0, 820.0))
+        .theme(app::App::theme)
+        .window(iced::window::Settings {
+            size: iced::Size::new(960.0, 720.0),
+            min_size: Some(iced::Size::new(800.0, 560.0)),
+            ..Default::default()
+        })
         .exit_on_close_request(false)
         .centered()
         .run()

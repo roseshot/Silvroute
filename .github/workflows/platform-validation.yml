@@ -291,7 +291,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nftables libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth
+          sudo apt-get install -y nftables libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth xdotool imagemagick
       - name: Install resolved Rust toolchain
         env:
           TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
@@ -334,6 +334,16 @@ jobs:
       - name: Exercise native Linux client under Xvfb
         if: runner.os == 'Linux'
         run: xvfb-run -a python3 scripts/validate-dns-sources.py --executable target/debug/silvroute --server target/workload-server/debug/ssserver
+      - name: Capture native GUI overview and navigation
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python3 scripts/validate-gui.py --executable target/debug/silvroute --output gui-screenshots
+      - name: Upload native GUI screenshots
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-${{ matrix.platform }}
+          path: gui-screenshots/*.png
+          if-no-files-found: error
       - name: Verify selected lockfile
         if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
         run: git diff --exit-code -- Cargo.lock
