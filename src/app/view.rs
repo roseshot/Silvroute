@@ -33,8 +33,11 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let mut nav = column![text("Silvroute").size(27), text("SYSTEM NETWORK CLIENT").size(11)]
-            .spacing(12);
+        let mut nav = column![
+            text("Silvroute").size(27),
+            text("SYSTEM NETWORK CLIENT").size(11)
+        ]
+        .spacing(12);
         for page in Page::ALL {
             let style: fn(&iced::Theme, button::Status) -> button::Style = if self.page == page {
                 button::primary
@@ -74,18 +77,20 @@ impl App {
             ]
             .spacing(5)
             .width(Fill),
-            text(self.status_label()).size(13).style(move |theme: &iced::Theme| {
-                iced::widget::text::Style {
-                    color: Some(match self.status {
-                        Status::Running => theme.palette().success,
-                        Status::Starting => theme.palette().primary,
-                        Status::Reconnecting => theme.palette().warning,
-                        #[cfg(target_os = "linux")]
-                        Status::Blocked => theme.palette().danger,
-                        _ => theme.palette().text,
-                    }),
-                }
-            }),
+            text(self.status_label())
+                .size(13)
+                .style(move |theme: &iced::Theme| {
+                    iced::widget::text::Style {
+                        color: Some(match self.status {
+                            Status::Running => theme.palette().success,
+                            Status::Starting => theme.palette().primary,
+                            Status::Reconnecting => theme.palette().warning,
+                            #[cfg(target_os = "linux")]
+                            Status::Blocked => theme.palette().danger,
+                            _ => theme.palette().text,
+                        }),
+                    }
+                }),
         ]
         .align_y(iced::alignment::Vertical::Center);
         let notice = if self.notice.is_empty() {
@@ -96,7 +101,9 @@ impl App {
         let body = column![
             header,
             scrollable(page).width(Fill).height(Fill),
-            container(text(notice).size(13)).padding(10).width(Fill)
+            container(text(notice).size(13))
+                .padding(10)
+                .width(Fill)
                 .style(container::rounded_box),
         ]
         .padding(22)

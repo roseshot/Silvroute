@@ -693,7 +693,8 @@ mod tests {
                 Default::default(),
             )
             .unwrap();
-            let Event::Ready(flow, _) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
+            let Event::Ready(flow, _) =
+                worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
             else {
                 panic!("Expected initial generation");
             };

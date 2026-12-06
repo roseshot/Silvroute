@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 
-from memory_fixture import fixture_secret, write_private_config
+from memory_fixture import fixture_secret, provision_client, write_private_config
 from memory_fixture import Echo, EchoServer, PAYLOAD, UdpEcho, connect_socks, exchange, read_exact, reserve_ports, stop_process, traffic, udp_associate, wait_ready
 
 TCP_COUNT = 16
@@ -100,7 +100,7 @@ def run(executable, server_executable, output, method, combined):
         }))
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
-        write_private_config(folder / "config.toml",
+        provision_client(binary,
             f'''[proxy]
 selected = 1
 socks_port = {socks}

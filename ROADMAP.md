@@ -169,3 +169,8 @@ upload only to an incomplete draft release and never publish automatically.
 - Native Iced shell with seven navigable pages, palette-aware shared cards and primary/secondary actions, and session appearance selection.
 - Separate state, messages, update handling and page views; generation metadata is delivered with readiness events and cleared on disconnect/recovery.
 - Bound traffic history and recent notice history. Render acceptance on actual Windows, Linux and macOS desktops, iconography and broader accessibility review remain open.
+
+### Encrypted profile storage
+
+- Current-format authenticated encryption of complete server records and local credentials, fresh nonces, separate random account key and failure-safe atomic configuration writes.
+- Windows DPAPI wrapping; Unix owner-only separate key file. Native macOS Keychain/Linux Secret Service and demand-only in-memory credential handling remain separate hardening work.

@@ -20,12 +20,20 @@ def fixture_secret(method="aes-256-gcm"):
     return secrets.token_urlsafe(32)
 
 
+def provision_client(binary, content):
+    """Pass fixture records by stdin; only encrypted client config is written."""
+    subprocess.run(
+        [str(binary), "--provision-config"], input=content.encode("utf-8"),
+        cwd=binary.parent, check=True, timeout=30,
+    )
+
+
 def write_private_config(path, content):
     """Write a fresh owner-only temporary file, then atomically install it.
 
     The caller owns a TemporaryDirectory, keeps the peer processes inside its
     lifetime, and removes all configuration files on exit. These plaintext
-    files are required by the existing client and official peer config formats.
+    files are required only by the official peer config format.
     On Windows the directory's ACL governs access; POSIX files use mode 0600.
     Never put production credentials or these files in diagnostic output.
     """

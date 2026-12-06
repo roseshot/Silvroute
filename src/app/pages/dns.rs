@@ -1,5 +1,5 @@
-use crate::app::{App, Message};
 use crate::app::view::card;
+use crate::app::{App, Message};
 use iced::widget::{button, column, text, text_input};
 use iced::{Element, Fill};
 
@@ -31,12 +31,18 @@ impl App {
         .spacing(8);
 
         column![
-            card(column![
-                text("Upstream resolvers").size(20),
-                text(format!("Direct DNS: {}", self.proxies.dns.direct)),
-                text(format!("Proxy DNS: {}", self.proxies.dns.remote)),
-            ].spacing(10)),
+            card(
+                column![
+                    text("Upstream resolvers").size(20),
+                    text(format!("Direct DNS: {}", self.proxies.dns.direct)),
+                    text(format!("Proxy DNS: {}", self.proxies.dns.remote)),
+                ]
+                .spacing(10)
+            ),
             card(dns_controls),
-        ].spacing(14).width(Fill).into()
+        ]
+        .spacing(14)
+        .width(Fill)
+        .into()
     }
 }

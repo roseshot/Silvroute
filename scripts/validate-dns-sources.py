@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 
-from memory_fixture import fixture_secret, write_private_config
+from memory_fixture import fixture_secret, provision_client, write_private_config
 from memory_fixture import (
     Echo, EchoServer, UdpEcho, connect_socks, exchange, read_exact, reserve_ports,
     stop_process, udp_associate, authenticate_socks,
@@ -320,10 +320,10 @@ def wait_listener(client, socks, credentials=None):
     raise RuntimeError("SOCKS listener not ready")
 
 
-def config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials, server_password):
+def config(binary, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials, server_password):
     socks, http, dns = ports
     username, password = credentials or ("", "")
-    write_private_config(folder / "config.toml", f'''[proxy]
+    provision_client(binary, f'''[proxy]
 selected = 1
 socks_port = {socks}
 http_port = {http}
@@ -661,7 +661,7 @@ def run(executable, server_executable, output):
         ):
             socks, http_port, dns = separate_ports
             ports = (socks, socks if mixed else http_port, dns)
-            config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials, password)
+            config(binary, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials, password)
             with ExitStack() as client_stack:
                 client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
                 client_stack.callback(stop_process, client)

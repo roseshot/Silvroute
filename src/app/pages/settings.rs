@@ -1,6 +1,6 @@
-use crate::app::{App, Message};
-use crate::app::view::card;
 use crate::app::ThemeChoice;
+use crate::app::view::card;
+use crate::app::{App, Message};
 use iced::widget::{button, column, pick_list, text};
 use iced::{Element, Fill};
 
@@ -72,7 +72,7 @@ impl App {
                 button("Save configuration").on_press_maybe(editable.then_some(Message::SaveProfile)),
                 button("Load configuration").on_press_maybe(editable.then_some(Message::LoadProfile)),
                 button("Delete saved configuration").on_press_maybe(editable.then_some(Message::DeleteProfile)),
-                text("Save once to enable auto-save. config.toml stores credentials in plain text. Keep it private.").size(13),
+                text("Save once to enable auto-save. Server records and local credentials are authenticated-encrypted; keep the account key and configuration private.").size(13),
             ].spacing(10)),
             card(column![
                 text("Application").size(20),

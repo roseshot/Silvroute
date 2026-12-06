@@ -1,5 +1,5 @@
-use crate::app::{App, Message, Status};
 use crate::app::view::card;
+use crate::app::{App, Message, Status};
 use crate::service::Worker;
 use iced::widget::{button, column, text};
 use iced::{Element, Fill};
@@ -46,9 +46,18 @@ impl App {
             events = events.push(text(notice).size(13));
         }
         column![
-            card(column![text("Transport counters").size(20), text(self.traffic.summary()).size(14)].spacing(10)),
+            card(
+                column![
+                    text("Transport counters").size(20),
+                    text(self.traffic.summary()).size(14)
+                ]
+                .spacing(10)
+            ),
             card(column![text("Routing and runtime").size(20), diagnostics].spacing(10)),
             card(events),
-        ].spacing(14).width(Fill).into()
+        ]
+        .spacing(14)
+        .width(Fill)
+        .into()
     }
 }

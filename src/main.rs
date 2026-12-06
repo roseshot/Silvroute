@@ -41,12 +41,26 @@ mod tun_macos;
 mod tun_system;
 #[cfg(windows)]
 mod tun_windows;
+mod vault;
 
 fn main() -> iced::Result {
+    let provision = std::env::args_os().any(|arg| arg == "--provision-config");
     #[cfg(windows)]
     let Some(_instance) = instance::acquire() else {
+        if provision {
+            eprintln!("Close the running Silvroute instance before provisioning.");
+            std::process::exit(1);
+        }
         return Ok(());
     };
+
+    if provision {
+        if let Err(error) = storage::provision_stdin() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     iced::application(app::App::new, app::App::update, app::App::view)
         .title("Silvroute")

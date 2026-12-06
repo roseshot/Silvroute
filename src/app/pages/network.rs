@@ -1,5 +1,5 @@
-use crate::app::{App, Message};
 use crate::app::view::card;
+use crate::app::{App, Message};
 use crate::config::Secret;
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Element, Fill};
@@ -94,6 +94,9 @@ impl App {
             text("Blank username and password disable authentication. SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Proxy clients must supply credentials themselves.").size(13),
             system_proxy,
         ].spacing(10);
-        column![card(tun_controls), card(local)].spacing(14).width(Fill).into()
+        column![card(tun_controls), card(local)]
+            .spacing(14)
+            .width(Fill)
+            .into()
     }
 }

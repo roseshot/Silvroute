@@ -14,6 +14,28 @@ New-Item -ItemType Directory -Path $folder, $OutputDirectory -Force | Out-Null
 $binary = Join-Path $folder 'silvroute.exe'
 Copy-Item $Executable $binary
 
+function Invoke-Provision([string]$Config) {
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $binary
+    $info.Arguments = '--provision-config'
+    $info.WorkingDirectory = $folder
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $process.StandardInput.Write($Config)
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(30000)) {
+            $process.Kill()
+            throw 'Configuration provisioning timed out.'
+        }
+        if ($process.ExitCode -ne 0) { throw 'Configuration provisioning failed.' }
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Invoke-Sample([string]$Phase, [switch]$StartCore, [int[]]$Ports = @()) {
     $arguments = @{
         FilePath = $binary
@@ -75,7 +97,7 @@ try {
         }
     }
     $fixturePassword = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-    @"
+    $config = @"
 [proxy]
 selected = 1
 socks_port = $socks
@@ -110,7 +132,8 @@ name = "CI loopback"
 address = "127.0.0.1:$server"
 password = "$fixturePassword"
 method = "aes-256-gcm"
-"@ | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
+"@
+    Invoke-Provision $config
     Invoke-Sample -Phase release-core-idle -StartCore -Ports @($socks, $http)
 
     # Same profile, with deterministic selected and unselected categories.
@@ -119,13 +142,12 @@ method = "aes-256-gcm"
     if ($LASTEXITCODE -ne 0) {
         throw "GeoSite fixture generation failed."
     }
-    $config = Get-Content -Raw (Join-Path $folder 'config.toml')
     $config = $config.Replace('direct = []', 'direct = ["geosite:direct"]').Replace('proxy = []', 'proxy = ["geosite:proxy"]')
-    $config | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
+    Invoke-Provision $config
     Invoke-Sample -Phase release-geosite-idle -StartCore -Ports @($socks, $http)
 
     $config = $config.Replace('default = "proxy"', 'default = "proxy"' + "`n" + 'direct_geoip = true')
-    $config | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
+    Invoke-Provision $config
     Invoke-Sample -Phase release-geosite-geoip-idle -StartCore -Ports @($socks, $http)
 } finally {
     Remove-Item -LiteralPath $folder -Recurse -Force

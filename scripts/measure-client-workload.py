@@ -15,7 +15,7 @@ import threading
 import time
 
 
-from memory_fixture import fixture_secret, write_private_config
+from memory_fixture import fixture_secret, provision_client
 from memory_fixture import Echo, EchoServer, PAYLOAD, connect_socks, exchange, reserve_ports, traffic, wait_ready
 
 
@@ -37,7 +37,7 @@ def run(executable, output):
             echo_thread.start()
             target = echo.server_address[1]
             socks, http, server = reserve_ports(3)
-            write_private_config(folder / "config.toml",
+            provision_client(binary,
                 f'''[proxy]
 selected = 1
 socks_port = {socks}

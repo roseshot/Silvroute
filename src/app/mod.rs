@@ -194,7 +194,8 @@ impl App {
         ];
         let mut subscriptions = Vec::from(events);
         if cfg!(windows) || self.worker.is_some() {
-            subscriptions.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick));
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick));
         }
         Subscription::batch(subscriptions)
     }

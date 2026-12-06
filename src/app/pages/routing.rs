@@ -1,5 +1,5 @@
-use crate::app::{App, Message, Status};
 use crate::app::view::card;
+use crate::app::{App, Message, Status};
 use crate::service::Worker;
 use iced::widget::{button, column, pick_list, row, text, text_input};
 use iced::{Element, Fill};
@@ -15,7 +15,8 @@ impl App {
                 ],
                 Some(self.proxies.routing.default),
                 Message::DefaultRoute,
-            ).into()
+            )
+            .into()
         } else {
             text(format!("Default route: {}", self.proxies.routing.default)).into()
         };
@@ -53,15 +54,37 @@ impl App {
             button("Apply categories").on_press_maybe(editable.then_some(Message::ApplyRules)),
         ]
         .spacing(10);
-        column![card(routing_controls), card(column![
-            text("Routing diagnostics").size(20),
-            text(self.worker.as_ref().and_then(Worker::route_summary).unwrap_or_else(|| "Route diagnostics inactive".into())).size(14),
-            text(self.worker.as_ref().and_then(Worker::learning_summary).unwrap_or_else(|| "Learner inactive".into())).size(14),
-            button("Reset learning history").on_press_maybe(
-                (self.status == Status::Running && self.pending_switch.is_none() && self.proxies.routing.adaptive.enabled)
-                    .then_some(Message::ResetLearning)
-            ),
-        ].spacing(10))]
-            .spacing(14).width(Fill).into()
+        column![
+            card(routing_controls),
+            card(
+                column![
+                    text("Routing diagnostics").size(20),
+                    text(
+                        self.worker
+                            .as_ref()
+                            .and_then(Worker::route_summary)
+                            .unwrap_or_else(|| "Route diagnostics inactive".into())
+                    )
+                    .size(14),
+                    text(
+                        self.worker
+                            .as_ref()
+                            .and_then(Worker::learning_summary)
+                            .unwrap_or_else(|| "Learner inactive".into())
+                    )
+                    .size(14),
+                    button("Reset learning history").on_press_maybe(
+                        (self.status == Status::Running
+                            && self.pending_switch.is_none()
+                            && self.proxies.routing.adaptive.enabled)
+                            .then_some(Message::ResetLearning)
+                    ),
+                ]
+                .spacing(10)
+            )
+        ]
+        .spacing(14)
+        .width(Fill)
+        .into()
     }
 }

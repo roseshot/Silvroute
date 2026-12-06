@@ -1,5 +1,5 @@
-use crate::app::{App, Message, Status};
 use crate::app::view::card;
+use crate::app::{App, Message, Status};
 use crate::config::{METHODS, Secret};
 use iced::widget::{button, column, pick_list, row, text, text_input};
 use iced::{Element, Fill};
@@ -56,15 +56,16 @@ impl App {
         let has_selected = editable && self.proxies.selected.is_some();
 
         if self.proxies.proxies.is_empty() {
-            proxy_rows = proxy_rows.push(
-                text("No profiles yet. Import an SS URI or add one below.").size(14),
-            );
+            proxy_rows = proxy_rows
+                .push(text("No profiles yet. Import an SS URI or add one below.").size(14));
         }
         let subscriptions = column![
             text("Subscriptions").size(20),
             text_input("HTTPS subscription URL", &self.subscription_url.0)
                 .secure(true)
-                .on_input_maybe(editable.then_some(|value| Message::SubscriptionUrl(Secret(value)))),
+                .on_input_maybe(
+                    editable.then_some(|value| Message::SubscriptionUrl(Secret(value)))
+                ),
             row![
                 button("Import subscription")
                     .on_press_maybe(editable.then_some(Message::FetchSubscription)),

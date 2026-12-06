@@ -105,7 +105,7 @@ impl App {
             Message::Import if self.worker.is_none() => {
                 match self.proxies.import(&self.share_url.0) {
                     Ok(count) => {
-                        self.share_url.0.clear();
+                        zeroize::Zeroize::zeroize(&mut self.share_url.0);
                         self.sync_draft();
                         self.changed(&format!("Imported {count} proxy(s)."));
                     }
@@ -201,7 +201,7 @@ impl App {
                     .and_then(|urls| self.proxies.sync_subscription(&source.0, &urls.0))
                 {
                     Ok(count) => {
-                        self.subscription_url.0.clear();
+                        zeroize::Zeroize::zeroize(&mut self.subscription_url.0);
                         self.sync_draft();
                         self.changed(&format!("Synchronized {count} subscription proxies."));
                         return Task::none();

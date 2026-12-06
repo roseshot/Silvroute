@@ -87,7 +87,7 @@ Local readiness does not prove that the remote server is reachable or that its c
 
 ## Configuration
 
-The only application configuration is config.toml beside the executable. Copy [config.example.toml](config.example.toml) or select **Save configuration** in the UI to create it and enable auto-save. Existing configuration is loaded at startup. **Delete saved configuration** removes the file and disables auto-save without clearing the in-memory list. Unapplied editor changes are discarded when changing selection. Manual edits require loading the configuration again or restarting the application.
+The only application configuration is config.toml beside the executable. Select **Save configuration** in the UI to create it and enable auto-save. [config.example.toml](config.example.toml) documents the explicit stdin-only provisioning input; it is not a persisted configuration. Existing configuration is loaded at startup. **Delete saved configuration** removes the file and disables auto-save without clearing the in-memory list. Unapplied editor changes are discarded when changing selection. Manual edits require loading the configuration again or restarting the application.
 
 ```text
 Silvroute/
@@ -97,43 +97,38 @@ Silvroute/
     geosite.dat
 ```
 
+The persisted TOML has the following structure (illustrative only; the program generates a valid vault):
+
 ```toml
 [proxy]
-selected = 1
 socks_port = 1080
 http_port = 1081
+local_proxy = false
 system_proxy = false
 start_minimized = false
 start_proxy_on_login = false
 
+[tun]
+enabled = true
+automatic = true
+
 [routing]
 enabled = false
 default = "proxy"
-direct_geoip = false
-direct = ["geosite:cn"]
-proxy = []
-
-[routing.adaptive]
-enabled = false
-allow_direct_unknown = false
 
 [dns]
 enabled = false
 port = 1053
 direct = "223.5.5.5:53"
 remote = "1.1.1.1:53"
-direct_ecs = ""
-proxy_ecs = ""
 
-[[proxies]]
-id = 1
-name = "Example"
-address = "example.org:8388"
-password = "your-password"
-method = "aes-256-gcm"
+[vault]
+format = "xchacha20-poly1305-v1"
+nonce = "<generated Base64 nonce>"
+ciphertext = "<authenticated Base64 ciphertext and tag>"
 ```
 
-IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs, unknown fields and missing required settings are rejected. V1 uses only the current configuration schema; there is no migration or legacy configuration support. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
+IDs are unique within the list and selection is independent of order. All proxies share the local ports. The selected ID is part of the authenticated vault; an empty list has no selected ID. Invalid selections, duplicate IDs, unknown fields and missing required settings are rejected. V1 uses only the current configuration schema; there is no migration or legacy configuration support. All profile fields (including selected ID, node name, server address/port, cipher method, password/key and subscription URL) and local proxy credentials are stored in a single authenticated-encrypted vault. Keep config.toml and the separate master key private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
 ## GeoSite routing
 
@@ -514,3 +509,9 @@ and Windows/macOS protection remain separate acceptance work.
 ### Desktop interface
 
 Silvroute uses native Iced with the tiny-skia software renderer. The seven-page desktop shell separates Overview, Profiles, Routing, DNS, Network, Diagnostics and Settings. Overview presents the generation's actual bound tunnel address plan, device MTU and physical interface; manual IPv6 configuration is explicitly unverified. Transport counters are sampled at one second intervals and retain at most 60 rate samples. They measure proxy transport, not all host traffic. The session notice history is bounded to 64 entries and is not persisted. System, Light and Dark appearance choices apply to the current GUI session. Connecting remains independent of page navigation and appearance changes. No WebView or GPU backend is added.
+
+### Authenticated server-record storage
+
+V1 stores only the current encrypted format. `config.toml` retains editable routing, DNS, TUN and general settings, plus a versioned XChaCha20-Poly1305 envelope containing a fresh random 192-bit nonce and authenticated ciphertext (128-bit tag, Base64). The entire server list and local authentication are authenticated as one unit. The 256-bit random master key is not embedded in the binary or config. Windows uses current-user DPAPI-wrapped key material under LocalAppData/Silvroute. Linux/macOS use a separately located effective-user-owned `~/.silvroute/master.key` (directory 0700, file 0600), not a desktop keyring, so elevated TUN launches do not depend on a graphical session. The Unix key itself is not encrypted; access by the same account or root can recover the vault. Use consistent account/privilege context, backups protected to the same standard, and full-disk encryption where appropriate. A missing key or failed authentication stops loading and prevents replacing the existing file; explicit deletion of the configuration permits starting over, and does not delete the shared account key. No plaintext persisted-format fallback, no migration.
+
+For scripted provisioning, invoke `silvroute --provision-config` with a trusted TOML input stream on stdin (see the example). It validates and writes only the encrypted configuration beside the executable, then exits; never put production secrets in command-line arguments or plaintext files. GUI-created configurations need no provisioning command. All profiles are currently decrypted on load for editing and connection selection. Serialization buffers and application Secret values are zeroized where controlled; the OS, GUI, upstream transport, swap, dumps and deliberate clipboard export may retain copies. This protects data at rest, not arbitrary memory inspection, privileged access, or rollback of a previously valid configuration.
