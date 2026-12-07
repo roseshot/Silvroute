@@ -14,13 +14,15 @@ pub(super) fn card<'a>(
 }
 
 impl App {
-    pub(super) fn editable(&self) -> bool {
-        self.worker.is_none() && !self.quitting && !self.downloading
-    }
-
     pub(super) fn status_label(&self) -> &'static str {
         match self.status {
-            Status::Idle => "Disconnected",
+            Status::Idle if self.quitting => "Quitting",
+            Status::Idle => match self.maintenance {
+                Some(super::Maintenance::Subscription) => "Synchronizing subscription",
+                Some(super::Maintenance::Rules) => "Updating routing databases",
+                Some(super::Maintenance::Probe(_)) => "Testing profile",
+                None => "Disconnected",
+            },
             Status::Starting => "Connecting",
             Status::Reconnecting if self.pending_switch.is_some() => "Switching profile",
             Status::Reconnecting => "Reconnecting",

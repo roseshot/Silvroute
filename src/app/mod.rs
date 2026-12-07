@@ -30,6 +30,14 @@ enum Status {
     Stopping,
 }
 
+/// Exclusive disconnected network maintenance. Never overlaps a service generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Maintenance {
+    Subscription,
+    Rules,
+    Probe(u64),
+}
+
 #[derive(Default)]
 pub struct App {
     page: Page,
@@ -47,7 +55,7 @@ pub struct App {
     latency: std::collections::HashMap<u64, String>,
     probe_generation: u64,
     subscription_url: Secret,
-    downloading: bool,
+    maintenance: Option<Maintenance>,
     direct_rules: String,
     proxy_rules: String,
     direct_ecs: String,
@@ -96,6 +104,19 @@ impl App {
             }
         }
         app
+    }
+
+    fn editable(&self) -> bool {
+        self.worker.is_none() && !self.quitting && self.maintenance.is_none()
+    }
+
+    fn finish_maintenance(&mut self) -> Task<Message> {
+        self.maintenance = None;
+        if self.quitting {
+            self.close_window()
+        } else {
+            Task::none()
+        }
     }
 
     fn sync_draft(&mut self) {
@@ -326,6 +347,9 @@ impl App {
         self.pending_switch = None;
         if self.worker.is_some() {
             self.stop();
+            Task::none()
+        } else if self.maintenance.is_some() {
+            self.notice = "Finishing the current maintenance operation before quitting.".into();
             Task::none()
         } else {
             self.close_window()

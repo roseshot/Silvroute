@@ -6,8 +6,8 @@ impl App {
         match message {
             Message::Navigate(page) => self.page = page,
             Message::Theme(theme) => self.theme = theme,
-            Message::Name(value) if self.worker.is_none() => self.name = value,
-            Message::NewDraft if self.worker.is_none() => {
+            Message::Name(value) if self.editable() => self.name = value,
+            Message::NewDraft if self.editable() => {
                 self.name.clear();
                 self.profile = Profile::default();
                 self.notice = "Enter a new proxy, then select Add.".into();
@@ -17,7 +17,7 @@ impl App {
                     && self.proxies.get(id).is_some()
                     && self.proxies.selected != Some(id) =>
             {
-                if self.worker.is_none() {
+                if self.editable() {
                     self.proxies.selected = Some(id);
                     self.sync_draft();
                     self.changed("Proxy selected.");
@@ -41,7 +41,7 @@ impl App {
                     }
                 }
             }
-            Message::AddProxy if self.worker.is_none() => {
+            Message::AddProxy if self.editable() => {
                 match self.proxies.add(&self.name, &self.profile) {
                     Ok(()) => {
                         self.sync_draft();
@@ -50,7 +50,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::UpdateProxy if self.worker.is_none() => {
+            Message::UpdateProxy if self.editable() => {
                 match self.proxies.update(&self.name, &self.profile) {
                     Ok(()) => {
                         self.sync_draft();
@@ -59,12 +59,12 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::RemoveProxy if self.worker.is_none() => {
+            Message::RemoveProxy if self.editable() => {
                 self.proxies.remove_selected();
                 self.sync_draft();
                 self.changed("Proxy removed.");
             }
-            Message::DuplicateProxy if self.worker.is_none() => {
+            Message::DuplicateProxy if self.editable() => {
                 if let Some(proxy) = self.proxies.active() {
                     let name = format!("{} copy", proxy.name);
                     let profile = proxy.profile.clone();
@@ -77,18 +77,18 @@ impl App {
                     }
                 }
             }
-            Message::MoveProxy(up) if self.worker.is_none() => {
+            Message::MoveProxy(up) if self.editable() => {
                 self.proxies.move_selected(up);
                 self.changed("Proxy order updated.");
             }
-            Message::Address(value) if self.worker.is_none() => self.profile.address = value,
-            Message::Password(value) if self.worker.is_none() => self.profile.password = value,
-            Message::Method(value) if self.worker.is_none() => self.profile.method = value,
-            Message::SocksPort(value) if self.worker.is_none() => self.proxies.socks_port = value,
-            Message::HttpPort(value) if self.worker.is_none() => self.proxies.http_port = value,
-            Message::LocalUsername(value) if self.worker.is_none() => self.local_username = value,
-            Message::LocalPassword(value) if self.worker.is_none() => self.local_password = value,
-            Message::ApplyLocalAuth if self.worker.is_none() => {
+            Message::Address(value) if self.editable() => self.profile.address = value,
+            Message::Password(value) if self.editable() => self.profile.password = value,
+            Message::Method(value) if self.editable() => self.profile.method = value,
+            Message::SocksPort(value) if self.editable() => self.proxies.socks_port = value,
+            Message::HttpPort(value) if self.editable() => self.proxies.http_port = value,
+            Message::LocalUsername(value) if self.editable() => self.local_username = value,
+            Message::LocalPassword(value) if self.editable() => self.local_password = value,
+            Message::ApplyLocalAuth if self.editable() => {
                 let auth = crate::config::LocalAuth {
                     username: self.local_username.clone(),
                     password: self.local_password.clone(),
@@ -101,8 +101,8 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::ShareUrl(value) if self.worker.is_none() => self.share_url = value,
-            Message::Import if self.worker.is_none() => {
+            Message::ShareUrl(value) if self.editable() => self.share_url = value,
+            Message::Import if self.editable() => {
                 match self.proxies.import(&self.share_url.0) {
                     Ok(count) => {
                         zeroize::Zeroize::zeroize(&mut self.share_url.0);
@@ -112,7 +112,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::SaveProfile if self.worker.is_none() => {
+            Message::SaveProfile if self.editable() => {
                 match crate::storage::save(&self.proxies) {
                     Ok(()) => {
                         self.auto_save = true;
@@ -121,7 +121,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::LoadProfile if self.worker.is_none() => {
+            Message::LoadProfile if self.editable() => {
                 self.notice = match crate::storage::load() {
                     Ok(Some(list)) => {
                         self.invalidate_probes();
@@ -134,7 +134,7 @@ impl App {
                     Err(error) => error,
                 };
             }
-            Message::DeleteProfile if self.worker.is_none() => {
+            Message::DeleteProfile if self.editable() => {
                 self.notice = match crate::storage::delete() {
                     Ok(()) => {
                         self.auto_save = false;
@@ -143,7 +143,7 @@ impl App {
                     Err(error) => error,
                 };
             }
-            Message::Export => {
+            Message::Export if self.editable() => {
                 if let Some(proxy) = self.proxies.active() {
                     match proxy.profile.export_url() {
                         Ok(url) => {
@@ -154,37 +154,42 @@ impl App {
                     }
                 }
             }
-            Message::TestProxy(id) => {
+            Message::TestProxy(id) if self.editable() => {
                 if let Some(proxy) = self.proxies.get(id) {
                     let profile = proxy.profile.clone();
+                    self.probe_generation = self.probe_generation.wrapping_add(1);
                     let generation = self.probe_generation;
+                    self.maintenance = Some(Maintenance::Probe(id));
                     self.latency.insert(id, "Testing".into());
                     return Task::perform(crate::probe::latency(profile), move |result| {
                         Message::LatencyResult(id, generation, result)
                     });
                 }
             }
-            Message::LatencyResult(id, generation, result) => {
-                if generation == self.probe_generation
-                    && self.proxies.get(id).is_some()
-                    && self.latency.contains_key(&id)
-                {
-                    self.latency.insert(
-                        id,
-                        result.map_or_else(|| "Unavailable".into(), |ms| format!("{ms} ms")),
-                    );
-                }
+            Message::LatencyResult(id, generation, result)
+                if self.maintenance == Some(Maintenance::Probe(id))
+                    && generation == self.probe_generation =>
+            {
+                self.latency.insert(
+                    id,
+                    result.map_or_else(|| "Unavailable".into(), |ms| format!("{ms} ms")),
+                );
+                return self.finish_maintenance();
             }
-            Message::SubscriptionUrl(url) => self.subscription_url = url,
-            Message::RefreshSubscription if self.worker.is_none() && !self.downloading => {
+            Message::SubscriptionUrl(url) if self.editable() => self.subscription_url = url,
+            Message::RefreshSubscription if self.editable() => {
                 if let Some(source) = self.proxies.active().and_then(|p| p.subscription.as_ref()) {
                     self.subscription_url = source.clone();
                     return self.update(Message::FetchSubscription);
                 }
             }
-            Message::FetchSubscription if self.worker.is_none() && !self.downloading => {
-                self.downloading = true;
+            Message::FetchSubscription if self.editable() => {
                 let url = Secret(self.subscription_url.0.trim().to_owned());
+                if !url.0.starts_with("https://") {
+                    self.notice = "Subscription sources must use HTTPS.".into();
+                    return Task::none();
+                }
+                self.maintenance = Some(Maintenance::Subscription);
                 let source = url.clone();
                 return Task::perform(
                     async move {
@@ -195,22 +200,21 @@ impl App {
                     move |result| Message::SubscriptionResult(source.clone(), result),
                 );
             }
-            Message::SubscriptionResult(source, result) => {
-                self.downloading = false;
-                self.notice = match result
-                    .and_then(|urls| self.proxies.sync_subscription(&source.0, &urls.0))
-                {
+            Message::SubscriptionResult(source, result)
+                if self.maintenance == Some(Maintenance::Subscription) =>
+            {
+                match result.and_then(|urls| self.proxies.sync_subscription(&source.0, &urls.0)) {
                     Ok(count) => {
                         zeroize::Zeroize::zeroize(&mut self.subscription_url.0);
                         self.sync_draft();
                         self.changed(&format!("Synchronized {count} subscription proxies."));
-                        return Task::none();
                     }
-                    Err(error) => error,
-                };
+                    Err(error) => self.notice = error,
+                }
+                return self.finish_maintenance();
             }
-            Message::UpdateRules if self.worker.is_none() && !self.downloading => {
-                self.downloading = true;
+            Message::UpdateRules if self.editable() => {
+                self.maintenance = Some(Maintenance::Rules);
                 let include_geoip = self.proxies.routing.direct_geoip;
                 return Task::perform(
                     async move {
@@ -223,14 +227,14 @@ impl App {
                     Message::RulesUpdated,
                 );
             }
-            Message::RulesUpdated(result) => {
-                self.downloading = false;
+            Message::RulesUpdated(result) if self.maintenance == Some(Maintenance::Rules) => {
                 self.notice = result
                     .map(|()| "Routing databases updated.".into())
                     .unwrap_or_else(|error| error);
+                return self.finish_maintenance();
             }
             #[cfg(windows)]
-            Message::StartOnLogin(enabled) if self.worker.is_none() => {
+            Message::StartOnLogin(enabled) if self.editable() => {
                 self.notice = match crate::startup::set_enabled(enabled) {
                     Ok(()) => {
                         self.login_registered = enabled;
@@ -240,16 +244,16 @@ impl App {
                 };
             }
             #[cfg(windows)]
-            Message::StartMinimized(enabled) if self.worker.is_none() => {
+            Message::StartMinimized(enabled) if self.editable() => {
                 self.proxies.start_minimized = enabled;
                 self.changed("Startup window setting updated.");
             }
-            Message::StartProxyOnLogin(enabled) if self.worker.is_none() => {
+            Message::StartProxyOnLogin(enabled) if self.editable() => {
                 self.proxies.start_proxy_on_login = enabled;
                 self.changed("Startup proxy setting updated.");
             }
             #[cfg(windows)]
-            Message::SystemProxy(enabled) if self.worker.is_none() => {
+            Message::SystemProxy(enabled) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.system_proxy = enabled;
                 match staged.validate() {
@@ -260,20 +264,20 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::RoutingEnabled(enabled) if self.worker.is_none() => {
+            Message::RoutingEnabled(enabled) if self.editable() => {
                 self.proxies.routing.enabled = enabled;
                 self.changed("Routing setting updated.");
             }
-            Message::DirectGeoip(enabled) if self.worker.is_none() => {
+            Message::DirectGeoip(enabled) if self.editable() => {
                 self.proxies.routing.direct_geoip = enabled;
                 self.changed(
                     "Direct domain GeoIP option updated. Update routing databases if needed.",
                 );
             }
-            Message::TunOutboundInterface(value) if self.worker.is_none() => {
+            Message::TunOutboundInterface(value) if self.editable() => {
                 self.proxies.tun.outbound_interface = value;
             }
-            Message::LocalProxy(enabled) if self.worker.is_none() => {
+            Message::LocalProxy(enabled) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.local_proxy = enabled;
                 match staged.validate() {
@@ -284,7 +288,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::TunEnabled(enabled) if self.worker.is_none() => {
+            Message::TunEnabled(enabled) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.tun.enabled = enabled;
                 match staged.validate() {
@@ -295,7 +299,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::TunAutomatic(automatic) if self.worker.is_none() => {
+            Message::TunAutomatic(automatic) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.tun.automatic = automatic;
                 match staged.validate() {
@@ -307,7 +311,7 @@ impl App {
                 }
             }
             #[cfg(target_os = "linux")]
-            Message::TunKillSwitch(enabled) if self.worker.is_none() => {
+            Message::TunKillSwitch(enabled) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.tun.kill_switch = enabled;
                 match staged.validate() {
@@ -318,7 +322,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::TunIpv6(ipv6) if self.worker.is_none() => {
+            Message::TunIpv6(ipv6) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.tun.ipv6 = ipv6;
                 match staged.validate() {
@@ -329,7 +333,7 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::DnsEnabled(enabled) if self.worker.is_none() => {
+            Message::DnsEnabled(enabled) if self.editable() => {
                 let mut staged = self.proxies.clone();
                 staged.dns.enabled = enabled;
                 match staged.validate() {
@@ -340,9 +344,9 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::DirectEcs(value) if self.worker.is_none() => self.direct_ecs = value,
-            Message::ProxyEcs(value) if self.worker.is_none() => self.proxy_ecs = value,
-            Message::ApplyEcs if self.worker.is_none() => {
+            Message::DirectEcs(value) if self.editable() => self.direct_ecs = value,
+            Message::ProxyEcs(value) if self.editable() => self.proxy_ecs = value,
+            Message::ApplyEcs if self.editable() => {
                 let mut settings = self.proxies.dns.clone();
                 settings.direct_ecs = self.direct_ecs.trim().to_owned();
                 settings.proxy_ecs = self.proxy_ecs.trim().to_owned();
@@ -356,9 +360,9 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::DirectRules(value) if self.worker.is_none() => self.direct_rules = value,
-            Message::ProxyRules(value) if self.worker.is_none() => self.proxy_rules = value,
-            Message::ApplyRules if self.worker.is_none() && !self.downloading => {
+            Message::DirectRules(value) if self.editable() => self.direct_rules = value,
+            Message::ProxyRules(value) if self.editable() => self.proxy_rules = value,
+            Message::ApplyRules if self.editable() => {
                 let mut policy = self.proxies.routing.clone();
                 policy.direct = crate::routing::parse_selectors(&self.direct_rules);
                 policy.proxy = crate::routing::parse_selectors(&self.proxy_rules);
@@ -370,14 +374,11 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            Message::DefaultRoute(route) if self.worker.is_none() => {
+            Message::DefaultRoute(route) if self.editable() => {
                 self.proxies.routing.default = route;
                 self.changed("Default route updated.");
             }
-            Message::Start if self.worker.is_none() && !self.quitting => {
-                if self.downloading {
-                    return Task::none();
-                }
+            Message::Start if self.editable() => {
                 if let Err(error) = self.proxies.validate() {
                     self.notice = error;
                     return Task::none();
@@ -415,7 +416,8 @@ impl App {
                     let recovered = !self.recovery_failed;
                     #[cfg(not(windows))]
                     let recovered = true;
-                    if self.proxies.start_proxy_on_login
+                    if self.editable()
+                        && self.proxies.start_proxy_on_login
                         && self.auto_save
                         && recovered
                         && self.proxies.selected.is_some()
@@ -458,5 +460,94 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> App {
+        let mut app = App::default();
+        let profile = Profile {
+            address: "127.0.0.1:8388".into(),
+            password: Secret(crate::config::fixture_secret()),
+            ..Profile::default()
+        };
+        app.proxies.add("First", &profile).unwrap();
+        app.proxies.add("Second", &profile).unwrap();
+        app.sync_draft();
+        app
+    }
+
+    #[test]
+    fn maintenance_excludes_configuration_changes_and_connection_start() {
+        for maintenance in [
+            Maintenance::Rules,
+            Maintenance::Subscription,
+            Maintenance::Probe(1),
+        ] {
+            let mut app = fixture();
+            app.maintenance = Some(maintenance);
+            let selected = app.proxies.selected;
+            let _ = app.update(Message::SelectProxy(1));
+            let _ = app.update(Message::RemoveProxy);
+            let _ = app.update(Message::Name("Unexpected edit".into()));
+            let _ = app.update(Message::SubscriptionUrl(Secret("unexpected".into())));
+            let geoip = app.proxies.routing.direct_geoip;
+            let _ = app.update(Message::DirectGeoip(!geoip));
+            assert_eq!(app.proxies.routing.direct_geoip, geoip);
+            let _ = app.update(Message::Start);
+            let _ = app.update(Message::TestProxy(1));
+            let _ = app.update(Message::FetchSubscription);
+            let _ = app.update(Message::UpdateRules);
+            assert_eq!(app.proxies.selected, selected);
+            assert_eq!(app.proxies.proxies.len(), 2);
+            assert_eq!(app.name, "Second");
+            assert!(app.subscription_url.0.is_empty());
+            assert!(app.worker.is_none());
+            assert_eq!(app.maintenance, Some(maintenance));
+            assert!(!app.editable());
+        }
+    }
+
+    #[test]
+    fn only_matching_completion_releases_maintenance() {
+        let mut app = fixture();
+        app.maintenance = Some(Maintenance::Probe(1));
+        app.probe_generation = 7;
+        let _ = app.update(Message::RulesUpdated(Ok(())));
+        let _ = app.update(Message::LatencyResult(1, 6, Some(20)));
+        let _ = app.update(Message::LatencyResult(2, 7, Some(20)));
+        assert_eq!(app.maintenance, Some(Maintenance::Probe(1)));
+        assert!(app.latency.is_empty());
+        let _ = app.update(Message::LatencyResult(1, 7, Some(30)));
+        assert_eq!(app.latency.get(&1).map(String::as_str), Some("30 ms"));
+        assert!(app.editable());
+    }
+
+    #[test]
+    fn failed_subscription_releases_maintenance_without_replacing_profiles() {
+        let mut app = fixture();
+        app.maintenance = Some(Maintenance::Subscription);
+        let source = Secret("https://example.org/subscription".into());
+        let _ = app.update(Message::SubscriptionResult(
+            source,
+            Ok(Secret("invalid".into())),
+        ));
+        assert_eq!(app.proxies.proxies.len(), 2);
+        assert!(app.editable());
+    }
+
+    #[test]
+    fn quit_defers_until_maintenance_finishes_and_never_unlocks_editing() {
+        let mut app = fixture();
+        app.maintenance = Some(Maintenance::Rules);
+        let _ = app.update(Message::Quit);
+        assert!(app.quitting);
+        assert_eq!(app.maintenance, Some(Maintenance::Rules));
+        let _ = app.update(Message::RulesUpdated(Err("test failure".into())));
+        assert!(app.maintenance.is_none());
+        assert!(!app.editable());
     }
 }

@@ -168,4 +168,8 @@ upload only to an incomplete draft release and never publish automatically.
 
 - Native Iced shell with seven navigable pages, palette-aware shared cards and primary/secondary actions, and session appearance selection.
 - Separate state, messages, update handling and page views; generation metadata is delivered with readiness events and cleared on disconnect/recovery.
+- Exclusive disconnected maintenance for subscriptions, routing resources and
+  encrypted node probes. Message handlers enforce the same edit/start gates as
+  the GUI; quit waits for the active operation to finish. Node probes never
+  overlap a service generation or its output protection.
 - Bound traffic history and recent notice history. Render acceptance on actual Windows, Linux and macOS desktops, iconography and broader accessibility review remain open.

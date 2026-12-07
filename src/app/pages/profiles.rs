@@ -46,8 +46,7 @@ impl App {
                     text(proxy.profile.method).size(12),
                     text(self.latency.get(&proxy.id).map_or("—", String::as_str)).size(12),
                     button("Tunnel test").on_press_maybe(
-                        (self.latency.get(&proxy.id).map(String::as_str) != Some("Testing"))
-                            .then_some(Message::TestProxy(proxy.id))
+                        editable.then_some(Message::TestProxy(proxy.id))
                     ),
                 ]
                 .spacing(8),
@@ -79,7 +78,7 @@ impl App {
                 ),
             ]
             .spacing(8),
-            text(if self.downloading {
+            text(if self.maintenance == Some(crate::app::Maintenance::Subscription) {
                 "Downloading..."
             } else {
                 "Import or refresh profiles while disconnected."
@@ -90,6 +89,8 @@ impl App {
         let list = column![
             text("Connection profiles").size(20),
             proxy_rows,
+            text("Tunnel tests require disconnection; one maintenance operation at a time.")
+                .size(13),
             row![
                 button("Duplicate").on_press_maybe(has_selected.then_some(Message::DuplicateProxy)),
                 button("Copy URL").on_press_maybe(has_selected.then_some(Message::Export)),
