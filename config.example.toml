@@ -1,6 +1,4 @@
-# Provisioning INPUT example only. Do not copy to config.toml.
-# Replace example values in a trusted in-memory input stream and run silvroute --provision-config.
-# For normal use, add profiles in the GUI and save; the resulting TOML contains an encrypted vault.
+# Copy to config.toml beside the executable and replace the example credentials.
 [proxy]
 selected = 1
 socks_port = 1080

@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 
-from memory_fixture import fixture_secret, provision_client, write_private_config
+from memory_fixture import fixture_secret, write_private_config
 from memory_fixture import Echo, EchoServer, connect_socks, exchange, negotiate_socks, reserve_ports, stop_process, wait_ready
 
 PHASE = "release-ml-named-feedback"
@@ -119,7 +119,7 @@ def run(executable, server_executable, output):
         }))
         server = subprocess.Popen([str(server_executable), "-c", str(config)], cwd=folder)
         stack.callback(stop_process, server)
-        provision_client(binary, f'''[proxy]
+        write_private_config(folder / "config.toml", f'''[proxy]
 selected = 1
 socks_port = {socks}
 http_port = {http}
