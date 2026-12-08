@@ -87,9 +87,10 @@ snapshot is a fallback. Reconnect rebuilds learned indexes from current data.
 
 ## Resource-first lookup indexes
 
-The runtime groups observed bindings by exact IP or normalized CNAME:
+The runtime groups observed bindings by exact IP or the CNAME's registrable
+root (using the same ICANN + PRIVATE PSL as the requested domain):
 
-* `InfrastructureKey -> {verified, domains: Domain -> (A time, AAAA time)}`
+* `IP | CnameRoot -> {verified, domains: Domain -> (A time, AAAA time)}`
 * `Registrable root -> default Direct/Proxy + contrary subdomains`
 * Per-member authorization timestamps (A, AAAA, independent NS)
 
@@ -99,6 +100,16 @@ with a corporate domain does not verify that IP or authorize another name.
 For IP-based promotion, all addresses of at least one observed answer family
 must be verified; an exclusive verified CNAME may authorize that family
 instead. ACL and DNS provenance constraints are unchanged.
+
+For example, `sg.edge.example.net` and `us.edge.example.net` share the
+`example.net` CNAME key. A seed for `edge.example.net` does not verify the
+entire `example.net` root: only original observed aliases under the verified
+suffix authorize their respective members. Other aliases under the same
+root require independent evidence. A seed covering the entire root can
+verify any observed alias under it. Raw aliases remain in the journal;
+restart rebuilds the grouped index without a migration. A CDN node change
+within the same root does not create another infrastructure key. Freshness
+and inactivity retention remain per requested domain.
 
 Root grouping uses the full ICANN and PRIVATE Public Suffix List,
 [pinned upstream revision](https://github.com/publicsuffix/list/tree/46320cb23b6d1c992705ca025e47ff1ec3e2e3a5).

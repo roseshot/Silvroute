@@ -239,10 +239,14 @@ fn append_entry(path: &Path, entry: &impl Serialize) -> std::io::Result<()> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum InfrastructureKey {
     Ip(IpAddr),
-    Cname(String),
+    CnameRoot(String),
 }
 
 impl InfrastructureKey {
+    fn cname(alias: &str) -> Self {
+        Self::CnameRoot(root_domain(alias).to_owned())
+    }
+
     fn from_answer<'a>(
         ips: &'a [IpAddr],
         aliases: &'a [String],
@@ -250,7 +254,7 @@ impl InfrastructureKey {
         ips.iter()
             .copied()
             .map(Self::Ip)
-            .chain(aliases.iter().cloned().map(Self::Cname))
+            .chain(aliases.iter().map(|alias| Self::cname(alias)))
     }
 }
 
@@ -378,6 +382,7 @@ fn family_index(ips: &[IpAddr]) -> usize {
 }
 
 struct ResourceDomains {
+    // A CNAME root is verified only if the entire root is covered by seeds.
     verified: bool,
     domains: HashMap<Arc<str>, FamilyTimes>,
 }
@@ -425,11 +430,12 @@ impl History {
         ips: &[IpAddr],
         aliases: &[String],
         time: u64,
+        alias_verified: impl Fn(&str) -> bool,
     ) -> bool {
         let family = family_index(ips);
-        let verified = |key: &InfrastructureKey| {
+        let observed = |key: &InfrastructureKey, scoped: bool| {
             self.infrastructure.get(key).is_some_and(|group| {
-                group.verified
+                (group.verified || scoped)
                     && group
                         .domains
                         .get(domain)
@@ -438,8 +444,11 @@ impl History {
         };
         aliases
             .iter()
-            .any(|alias| verified(&InfrastructureKey::Cname(alias.clone())))
-            || (!ips.is_empty() && ips.iter().all(|&ip| verified(&InfrastructureKey::Ip(ip))))
+            .any(|alias| observed(&InfrastructureKey::cname(alias), alias_verified(alias)))
+            || (!ips.is_empty()
+                && ips
+                    .iter()
+                    .all(|&ip| observed(&InfrastructureKey::Ip(ip), false)))
     }
 
     fn direct_at(&self, domain: &str, time: u64, infer: bool) -> bool {
@@ -697,7 +706,9 @@ impl Intelligence {
                     .or_insert_with(|| {
                         let verified = match &key {
                             InfrastructureKey::Ip(ip) => self.ip_matches(*ip),
-                            InfrastructureKey::Cname(alias) => suffix_matches(&self.cnames, alias),
+                            InfrastructureKey::CnameRoot(root) => {
+                                suffix_matches(&self.cnames, root)
+                            }
                         };
                         ResourceDomains {
                             verified,
@@ -709,7 +720,9 @@ impl Intelligence {
         }
         let mut timestamps = [None; 3];
         for (ips, aliases, verified_at) in observation.families() {
-            if history.family_authorized(&domain, ips, aliases, verified_at) {
+            if history.family_authorized(&domain, ips, aliases, verified_at, |alias| {
+                suffix_matches(&self.cnames, alias)
+            }) {
                 timestamps[family_index(ips)] = Some(verified_at);
             }
         }
@@ -1132,7 +1145,7 @@ mod tests {
             assert_eq!(group.domains.len(), 2);
             assert_eq!(group.domains["one.example"][0], Some(10));
             assert_eq!(group.domains["two.example"][0], Some(20));
-            let group = &history.infrastructure[&InfrastructureKey::Cname(alias.clone())];
+            let group = &history.infrastructure[&InfrastructureKey::cname(&alias)];
             assert_eq!(group.domains.len(), 2);
         }
         assert!(intel.domain_direct_at("one.example", 21));
@@ -1197,9 +1210,59 @@ mod tests {
     }
 
     #[test]
+    fn cname_root_groups_preserve_verified_alias_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SEEDS),
+            r#"{"cnames":["edge.example.net"]}"#,
+        )
+        .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "9.9.9.9".parse().unwrap();
+        for (domain, alias, time) in [
+            ("api.example.com", "sg.edge.example.net", 10),
+            ("media.example.org", "us.edge.example.net", 20),
+            ("other.example.org", "other.example.net", 20),
+        ] {
+            intel.observe_at(domain, &[alias.into()], &[ip], time);
+        }
+        let key = InfrastructureKey::CnameRoot("example.net".into());
+        {
+            let history = intel.history.lock().unwrap();
+            assert_eq!(history.infrastructure.len(), 2);
+            assert_eq!(history.infrastructure[&key].domains.len(), 3);
+            assert!(!history.infrastructure[&key].verified);
+        }
+        assert!(intel.domain_direct_at("api.example.com", 21));
+        assert!(intel.domain_direct_at("media.example.org", 21));
+        assert!(!intel.domain_direct_at("other.example.org", 21));
+        intel.observe_at(
+            "api.example.com",
+            &["de.edge.example.net".into()],
+            &[ip],
+            30,
+        );
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(intel.domain_direct_at("api.example.com", 31));
+        assert!(!intel.domain_direct_at("other.example.org", 31));
+        let mut history = intel.history.lock().unwrap();
+        assert_eq!(history.infrastructure[&key].domains.len(), 3);
+        assert_eq!(
+            intel.prune_locked(&mut history, 20 + RETENTION_SECS).unwrap(),
+            2
+        );
+        assert_eq!(history.infrastructure[&key].domains.len(), 1);
+    }
+
+    #[test]
     fn public_suffixes_keep_registration_boundaries() {
         assert_eq!(root_domain("api.example.co.uk"), "example.co.uk");
         assert_eq!(root_domain("api.alice.github.io"), "alice.github.io");
+        assert_ne!(
+            InfrastructureKey::cname("sg.alice.github.io"),
+            InfrastructureKey::cname("sg.bob.github.io")
+        );
         assert_eq!(root_domain("api.bob.github.io"), "bob.github.io");
         assert_eq!(root_domain("a.b.ck"), "a.b.ck");
         assert_eq!(root_domain("a.www.ck"), "www.ck");
