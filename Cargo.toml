@@ -12,7 +12,7 @@ iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia",
 shadowsocks = { git = "https://github.com/shadowsocks/shadowsocks-rust.git", rev = "ab388c7466d21f979430e33cc9ef10e22fb05955", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 shadowsocks-service = { git = "https://github.com/shadowsocks/shadowsocks-rust.git", rev = "ab388c7466d21f979430e33cc9ef10e22fb05955", default-features = false, features = ["local-dns", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -24,7 +24,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 
 prost = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-sha2 = "0.10"
+sha2 = "0.11"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -37,7 +37,7 @@ futures = "0.3"
 netstack-smoltcp = "=0.2.5"
 socket2 = { version = "=0.6.5", features = ["all"] }
 smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6"] }
-tun = { version = "=0.8.14", features = ["async", "verify_binary_signature"] }
+tun = { version = "=0.8.15", features = ["async", "verify_binary_signature"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -49,7 +49,7 @@ iced = { version = "=0.14.0", default-features = false, features = ["x11"] }
 tray-icon = { version = "0.28", default-features = false }
 
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Networking_WinInet", "Win32_Security", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Networking_WinInet", "Win32_Security", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 lto = "thin"
