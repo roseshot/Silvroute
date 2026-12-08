@@ -97,7 +97,8 @@ def build(data):
         linked = expanded
     result = {"domains": [], "cnames": [], "nameservers": [], "prefixes": [],
               "asn_prefixes": {}, "active_dns": bool(data.get("active_dns", False)),
-              "bundled_seeds": bool(data.get("bundled_seeds", False))}
+              "bundled_seeds": bool(data.get("bundled_seeds", False)),
+              "asns": [], "infer_root_from_subdomain": bool(data.get("infer_root_from_subdomain", False))}
     for resource in data.get("resources", []):
         if resource["entity"] not in entities or not resource.get("source"):
             raise ValueError("resource needs an entity and reviewed evidence")
@@ -107,6 +108,11 @@ def build(data):
         value = resource["value"]
         if kind in ("domains", "cnames", "nameservers"):
             result[kind].append(canonical_host(value))
+        elif kind == "asns":
+            asn = int(value)
+            if not 0 < asn <= 4294967295:
+                raise ValueError("invalid ASN")
+            result[kind].append(asn)
         elif kind in ("prefixes", "asn_prefixes"):
             network = ipaddress.ip_network(value, strict=True)
             if network.prefixlen == 0:
@@ -120,7 +126,7 @@ def build(data):
                 result[kind].setdefault(str(asn), []).append(str(network))
         else:
             raise ValueError("unsupported resource type")
-    for kind in ("domains", "cnames", "nameservers", "prefixes"):
+    for kind in ("domains", "cnames", "nameservers", "prefixes", "asns"):
         result[kind] = sorted(set(result[kind]))
     result["asn_prefixes"] = {asn: sorted(set(prefixes))
                               for asn, prefixes in result["asn_prefixes"].items()}

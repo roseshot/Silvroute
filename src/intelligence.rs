@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +28,8 @@ struct Seeds {
     active_dns: bool,
     model: Option<Model>,
     bundled_seeds: bool,
+    asns: Vec<u32>,
+    infer_root_from_subdomain: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,10 +49,11 @@ struct SeedGroup {
     cnames: Vec<String>,
     nameservers: Vec<String>,
     prefixes: Vec<String>,
+    asns: Vec<u32>,
 }
 
 impl Seeds {
-    fn include_bundled(&mut self) -> Result<(), String> {
+    fn include_bundled(&mut self, has_asn: bool) -> Result<(), String> {
         if !self.bundled_seeds {
             return Ok(());
         }
@@ -66,7 +69,10 @@ impl Seeds {
             self.domains.extend(group.domains);
             self.cnames.extend(group.cnames);
             self.nameservers.extend(group.nameservers);
-            self.prefixes.extend(group.prefixes);
+            self.asns.extend(group.asns);
+            if !has_asn {
+                self.prefixes.extend(group.prefixes);
+            }
         }
         Ok(())
     }
@@ -143,9 +149,17 @@ impl Observation {
     }
 
     fn families(&self) -> impl Iterator<Item = (&[IpAddr], &[String], u64)> {
-        let primary = (self.ips.as_slice(), self.aliases.as_slice(), self.verified_at);
+        let primary = (
+            self.ips.as_slice(),
+            self.aliases.as_slice(),
+            self.verified_at,
+        );
         let other = self.other_family.iter().map(|other| {
-            (other.ips.as_slice(), other.aliases.as_slice(), other.verified_at)
+            (
+                other.ips.as_slice(),
+                other.aliases.as_slice(),
+                other.verified_at,
+            )
         });
         std::iter::once(primary).chain(other)
     }
@@ -186,6 +200,123 @@ impl InfrastructureKey {
 }
 
 type FamilyTimes = [Option<u64>; 2];
+type PolicyTimes = [Option<u64>; 3];
+
+// Full ICANN + PRIVATE PSL; an unknown suffix never grants inherited routing.
+struct PublicSuffixes {
+    exact: HashSet<String>,
+    wildcard: HashSet<String>,
+    exception: HashSet<String>,
+}
+
+impl PublicSuffixes {
+    fn load() -> Self {
+        let mut list = Self {
+            exact: HashSet::new(),
+            wildcard: HashSet::new(),
+            exception: HashSet::new(),
+        };
+        for line in include_str!("../data/public_suffix_list.dat").lines() {
+            let rule = line.trim();
+            if rule.is_empty() || rule.starts_with("//") {
+                continue;
+            }
+            let (target, rule) = if let Some(rule) = rule.strip_prefix('!') {
+                (&mut list.exception, rule)
+            } else if let Some(rule) = rule.strip_prefix("*.") {
+                (&mut list.wildcard, rule)
+            } else {
+                (&mut list.exact, rule)
+            };
+            if rule.is_ascii() {
+                target.insert(rule.to_ascii_lowercase());
+            } else if let Ok(name) = hickory_resolver::proto::rr::Name::from_utf8(rule) {
+                target.insert(name.to_ascii().trim_end_matches('.').to_ascii_lowercase());
+            }
+        }
+        list
+    }
+
+    fn root<'a>(&self, domain: &'a str) -> &'a str {
+        let mut previous = 0;
+        let mut root = domain;
+        let mut found = false;
+        // Iterate longest suffix to shortest. The first matching exception
+        // wins; wildcard rules include the preceding label.
+        for start in std::iter::once(0).chain(domain.match_indices('.').map(|(i, _)| i + 1)) {
+            let suffix = &domain[start..];
+            if self.exception.contains(suffix) {
+                return suffix;
+            }
+            if !found {
+                if start > 0 && self.wildcard.contains(suffix) {
+                    // The public suffix includes the label just before start.
+                    let before = &domain[..previous.saturating_sub(1)];
+                    let registrable = before.rfind('.').map_or(0, |i| i + 1);
+                    root = &domain[registrable..];
+                    found = true;
+                } else if self.exact.contains(suffix) {
+                    root = &domain[previous..];
+                    found = true;
+                }
+            }
+            previous = start;
+        }
+        root
+    }
+}
+
+fn root_domain(domain: &str) -> &str {
+    static PSL: OnceLock<PublicSuffixes> = OnceLock::new();
+    PSL.get_or_init(PublicSuffixes::load).root(domain)
+}
+
+fn fresh_policy(times: &PolicyTimes, time: u64) -> bool {
+    times.iter().flatten().any(|&verified| {
+        time.checked_sub(verified)
+            .is_some_and(|age| age < FRESH_SECS)
+    })
+}
+
+// Root policy and explicit contrary subdomains. Per-host timestamps remain
+// evidence, so a sibling's refresh can never extend another observed host.
+#[derive(Default)]
+struct RootPolicy {
+    default: PolicyTimes,
+    members: HashMap<Arc<str>, PolicyTimes>,
+    exceptions: HashSet<Arc<str>>,
+}
+
+impl RootPolicy {
+    fn rebuild(&mut self, root: &str) {
+        self.default = if let Some(times) = self.members.get(root) {
+            *times
+        } else {
+            let mut times = [None; 3];
+            for member in self.members.values() {
+                for (slot, value) in times.iter_mut().zip(member) {
+                    *slot = (*slot).max(*value);
+                }
+            }
+            times
+        };
+        let direct = self.default.iter().any(Option::is_some);
+        self.exceptions.clear();
+        for (domain, times) in &self.members {
+            if times.iter().any(Option::is_some) != direct {
+                self.exceptions.insert(domain.clone());
+            }
+        }
+    }
+
+    fn direct_at(&self, root: &str, domain: &str, time: u64, infer: bool) -> bool {
+        if let Some(times) = self.members.get(domain) {
+            let direct = self.default.iter().any(Option::is_some);
+            return (direct != self.exceptions.contains(domain)) && fresh_policy(times, time);
+        }
+        (infer || self.members.contains_key(root)) && fresh_policy(&self.default, time)
+    }
+}
 
 fn family_index(ips: &[IpAddr]) -> usize {
     usize::from(ips.first().is_some_and(IpAddr::is_ipv6))
@@ -202,13 +333,21 @@ struct ResourceDomains {
 #[derive(Default)]
 struct History {
     infrastructure: HashMap<InfrastructureKey, ResourceDomains>,
-    direct_dns: HashMap<Arc<str>, [Option<u64>; 3]>,
+    roots: HashMap<Arc<str>, RootPolicy>,
     observations: HashMap<Arc<str>, Observation>,
 }
 
 impl History {
     fn remove(&mut self, domain: &str) {
-        self.direct_dns.remove(domain);
+        let root = root_domain(domain);
+        if let Some(group) = self.roots.get_mut(root) {
+            group.members.remove(domain);
+            if group.members.is_empty() {
+                self.roots.remove(root);
+            } else {
+                group.rebuild(root);
+            }
+        }
         if let Some(old) = self.observations.remove(domain) {
             for (ips, aliases, _) in old.families() {
                 for key in InfrastructureKey::from_answer(ips, aliases) {
@@ -247,13 +386,11 @@ impl History {
             || (!ips.is_empty() && ips.iter().all(|&ip| verified(&InfrastructureKey::Ip(ip))))
     }
 
-    fn direct_at(&self, domain: &str, time: u64) -> bool {
-        self.direct_dns.get(domain).is_some_and(|timestamps| {
-            timestamps.iter().flatten().any(|&verified| {
-                time.checked_sub(verified)
-                    .is_some_and(|age| age < FRESH_SECS)
-            })
-        })
+    fn direct_at(&self, domain: &str, time: u64, infer: bool) -> bool {
+        let root = root_domain(domain);
+        self.roots
+            .get(root)
+            .is_some_and(|group| group.direct_at(root, domain, time, infer))
     }
 }
 
@@ -365,12 +502,24 @@ pub(crate) struct Intelligence {
     active_dns: bool,
     model: Option<Model>,
     prefixes: Prefixes,
+    geoip: crate::geoip::CorporateLookup,
+    asns: HashSet<u32>,
+    infer_root_from_subdomain: bool,
     history: Mutex<History>,
     journal: PathBuf,
 }
 
 impl Intelligence {
+    #[cfg(test)]
     pub(crate) fn open(root: &Path) -> Result<Option<Self>, String> {
+        Self::open_with_geoip(root, crate::geoip::Database::default(), None)
+    }
+
+    pub(crate) fn open_with_geoip(
+        root: &Path,
+        database: crate::geoip::Database,
+        existing: Option<Arc<crate::geoip::Membership>>,
+    ) -> Result<Option<Self>, String> {
         let file = match File::open(root.join(SEEDS)) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -385,7 +534,11 @@ impl Intelligence {
         }
         let mut seeds: Seeds =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid corporate seed file.")?;
-        seeds.include_bundled()?;
+        let geoip = crate::geoip::CorporateLookup::open(root, database, existing)?;
+        seeds.include_bundled(geoip.has_asn())?;
+        if seeds.asns.contains(&0) {
+            return Err("Invalid verified ASN.".into());
+        }
         if seeds.model.as_ref().is_some_and(|model| !model.valid()) {
             return Err("Invalid corporate ML model.".into());
         }
@@ -431,9 +584,14 @@ impl Intelligence {
             active_dns: seeds.active_dns,
             model: seeds.model,
             prefixes,
+            geoip,
+            asns: seeds.asns.into_iter().collect(),
+            infer_root_from_subdomain: seeds.infer_root_from_subdomain,
             history: Mutex::new(History::default()),
             journal,
         };
+        // Parse the pinned PSL before entering the network runtime.
+        let _ = root_domain("example.com");
         let mut indexes = History::default();
         for (domain, observation) in history {
             intel.install_observation(
@@ -455,16 +613,19 @@ impl Intelligence {
         for (ips, aliases, verified_at) in observation.families() {
             let family = family_index(ips);
             for key in InfrastructureKey::from_answer(ips, aliases) {
-                let group = history.infrastructure.entry(key.clone()).or_insert_with(|| {
-                    let verified = match &key {
-                        InfrastructureKey::Ip(ip) => self.ip_matches(*ip),
-                        InfrastructureKey::Cname(alias) => suffix_matches(&self.cnames, alias),
-                    };
-                    ResourceDomains {
-                        verified,
-                        domains: HashMap::new(),
-                    }
-                });
+                let group = history
+                    .infrastructure
+                    .entry(key.clone())
+                    .or_insert_with(|| {
+                        let verified = match &key {
+                            InfrastructureKey::Ip(ip) => self.ip_matches(*ip),
+                            InfrastructureKey::Cname(alias) => suffix_matches(&self.cnames, alias),
+                        };
+                        ResourceDomains {
+                            verified,
+                            domains: HashMap::new(),
+                        }
+                    });
                 group.domains.entry(domain.clone()).or_default()[family] = Some(verified_at);
             }
         }
@@ -479,9 +640,10 @@ impl Intelligence {
         {
             timestamps[2] = Some(checked_at);
         }
-        if timestamps.iter().any(Option::is_some) {
-            history.direct_dns.insert(domain.clone(), timestamps);
-        }
+        let root = root_domain(&domain);
+        let group = history.roots.entry(Arc::from(root)).or_default();
+        group.members.insert(domain.clone(), timestamps);
+        group.rebuild(root);
         history.observations.insert(domain, observation);
     }
 
@@ -490,7 +652,13 @@ impl Intelligence {
     }
 
     pub(crate) fn ip_matches(&self, ip: IpAddr) -> bool {
-        crate::dns_engine::candidates::public_candidate(ip) && self.prefixes.matches(ip)
+        crate::dns_engine::candidates::public_candidate(ip)
+            && (self.geoip.country_cn(ip)
+                || self
+                    .geoip
+                    .asn(ip)
+                    .is_some_and(|asn| self.asns.contains(&asn))
+                || self.prefixes.matches(ip))
     }
 
     pub(crate) fn verified_alias(&self, aliases: &[String]) -> bool {
@@ -554,7 +722,7 @@ impl Intelligence {
         let Ok(history) = self.history.try_lock() else {
             return false;
         };
-        history.direct_at(&domain, time)
+        history.direct_at(&domain, time, self.infer_root_from_subdomain)
     }
 
     pub(crate) fn domain_direct(&self, domain: &str) -> bool {
@@ -855,6 +1023,46 @@ mod tests {
         assert!(!history.infrastructure[&InfrastructureKey::Ip(ip)].verified);
         let group = &history.infrastructure[&InfrastructureKey::Ip(ip)];
         assert_eq!(group.domains.len(), 2);
+    }
+
+    #[test]
+    fn public_suffixes_keep_registration_boundaries() {
+        assert_eq!(root_domain("api.example.co.uk"), "example.co.uk");
+        assert_eq!(root_domain("api.alice.github.io"), "alice.github.io");
+        assert_eq!(root_domain("api.bob.github.io"), "bob.github.io");
+        assert_eq!(root_domain("a.b.ck"), "a.b.ck");
+        assert_eq!(root_domain("a.www.ck"), "www.ck");
+        assert_eq!(root_domain("a.b.unknownsuffix"), "a.b.unknownsuffix");
+    }
+
+    #[test]
+    fn root_policy_with_subdomain_exceptions_and_independent_freshness() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SEEDS),
+            r#"{"prefixes":["8.8.8.0/24"],"infer_root_from_subdomain":true}"#,
+        )
+        .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "8.8.8.42".parse().unwrap();
+        let other = "9.9.9.9".parse().unwrap();
+        intel.observe_at("api.example.com", &[], &[ip], 10);
+        assert!(intel.domain_direct_at("new.example.com", 11));
+        intel.observe_at("foreign.example.com", &[], &[other], 12);
+        assert!(!intel.domain_direct_at("foreign.example.com", 13));
+        assert!(intel.domain_direct_at("api.example.com", 13));
+        intel.observe_at("media.example.com", &[], &[ip], 20);
+        assert!(!intel.domain_direct_at("api.example.com", 10 + FRESH_SECS));
+        assert!(intel.domain_direct_at("media.example.com", 10 + FRESH_SECS));
+        // A directly observed root takes priority over inferred defaults.
+        intel.observe_at("example.com", &[], &[other], 30);
+        assert!(!intel.domain_direct_at("new.example.com", 31));
+        assert!(intel.domain_direct_at("media.example.com", 31));
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.domain_direct_at("foreign.example.com", 31));
+        assert!(intel.domain_direct_at("media.example.com", 31));
+        assert!(!intel.domain_direct_at("unrelated.com", 31));
     }
 
     #[test]

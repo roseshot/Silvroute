@@ -80,6 +80,13 @@
       "cnames": [
         "volcgslb.com"
       ]
+    },
+    {
+      "provider": "Tencent Global ASN",
+      "source": "https://wq.apnic.net/apnic-bin/whois.pl?form_type=advanced&searchtext=AS132203",
+      "asns": [
+        132203
+      ]
     }
   ]
 }

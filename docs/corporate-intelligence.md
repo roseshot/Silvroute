@@ -22,6 +22,8 @@ corporate mode.
   "nameservers": [],
   "prefixes": [],
   "asn_prefixes": {},
+  "asns": [],
+  "infer_root_from_subdomain": true,
   "active_dns": true
 }
 ```
@@ -41,6 +43,20 @@ IPv4/IPv6 CIDRs. `asn_prefixes` maps an ASN to reviewed eligible prefixes;
 never automatically trust all its announcements or transit routes. A
 nameserver suffix must identify an actual provider, not a public suffix or
 a generic shared naming service. All seeds are trusted local policy inputs.
+
+## GeoIP and ASN
+
+Use the selected installed GeoIP country data (DAT, Country/City MMDB or
+agreement mode) for public CN addresses. A separate optional local
+`resources/geoip-asn.mmdb` supplies IP-to-ASN lookup (e.g. GeoLite2-ASN).
+Country/City and DAT databases alone do not contain ASN records.
+The ASN database is supplied locally, structurally checked, and loaded on
+reconnect; no automatic download or external lookup is performed.
+Only reviewed `asns` or bundled ASN entries qualify, including AS132203
+when bundled seeds are enabled. When ASN MMDB is available the bundled
+static prefix snapshot is disabled. Explicit local prefixes and legacy
+`asn_prefixes` remain overrides. Without ASN MMDB the bundled prefix
+snapshot is a fallback. Reconnect rebuilds learned indexes from current data.
 
 ## Runtime pipeline
 
@@ -74,7 +90,8 @@ a generic shared naming service. All seeds are trusted local policy inputs.
 The runtime groups observed bindings by exact IP or normalized CNAME:
 
 * `InfrastructureKey -> {verified, domains: Domain -> (A time, AAAA time)}`
-* `Domain -> Direct DNS authorization timestamps` (A, AAAA, independent NS)
+* `Registrable root -> default Direct/Proxy + contrary subdomains`
+* Per-member authorization timestamps (A, AAAA, independent NS)
 
 A verified key can serve any number of domains. A domain must have its own
 validated DNS answer pointing to the key; merely sharing an unverified IP
@@ -83,14 +100,26 @@ For IP-based promotion, all addresses of at least one observed answer family
 must be verified; an exclusive verified CNAME may authorize that family
 instead. ACL and DNS provenance constraints are unchanged.
 
-The second index is a materialized policy projection: after a verified
-binding has been stored, the next domain lookup is a hash-table lookup plus
-at most three timestamp checks, without an IP range search, ML, or extra
-DNS query. A and AAAA bindings maintain separate timestamps. At 30 days
-an edge becomes stale without deletion; a new conflicting observation
-replaces only that domain's current edges. The original events remain in
-the append-only journal. Restart reconstructs both indexes from the latest
-observations and current seeds; revoked seed keys no longer authorize DNS.
+Root grouping uses the full ICANN and PRIVATE Public Suffix List,
+[pinned upstream revision](https://github.com/publicsuffix/list/tree/46320cb23b6d1c992705ca025e47ff1ec3e2e3a5).
+For example, api.example.co.uk groups under example.co.uk; alice.github.io
+and bob.github.io remain separate. Unknown suffixes keep exact-name scope.
+
+An observed root takes precedence. Otherwise positive observed subdomains
+establish a provisional root default. Only observed subdomains with the
+opposite direction become exceptions. Each observed member retains its
+own freshness timestamps; a sibling's refresh cannot extend them.
+A directly observed verified root can authorize unseen subdomains.
+Setting infer_root_from_subdomain=true also allows a verified subdomain
+to authorize unseen siblings. This is opt-in (default false) because it
+can disclose an unseen name via Direct DNS. Explicit ACL and trusted seeds
+retain precedence; actual connection addresses remain separately gated.
+A negative or unknown observed subdomain overrides inherited Direct.
+
+The hot lookup uses PSL suffix matching and root/member hash lookups,
+without IP lookup or ML. Updating a member rebuilds its group's projection.
+At 30 days evidence becomes stale without deletion. Historical events stay
+in the append-only journal; reconnect rebuilds policy from current databases.
 
 The current journal format remains compatible, and the latest per-domain
 observation is retained for ML triage and replay. The reverse index and policy

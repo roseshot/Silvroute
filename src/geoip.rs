@@ -87,7 +87,7 @@ impl Mmdb {
     }
 }
 
-struct Membership {
+pub(crate) struct Membership {
     dat: Option<China>,
     mmdb: Option<Mmdb>,
 }
@@ -117,6 +117,100 @@ impl Membership {
         (self.dat.is_some() || self.mmdb.is_some())
             && self.dat.as_ref().is_none_or(|dat| dat.matches(ip))
             && self.mmdb.as_ref().is_none_or(|mmdb| mmdb.matches(ip))
+    }
+}
+
+const ASN_NAME: &str = "geoip-asn.mmdb";
+
+#[derive(serde::Deserialize)]
+struct AsnRecord {
+    autonomous_system_number: Option<u32>,
+}
+
+struct AsnDb(Reader<Vec<u8>>);
+
+impl AsnDb {
+    fn decode(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_MMDB_SIZE {
+            return Err("ASN MMDB exceeds its size limit.".into());
+        }
+        let reader = Reader::from_source(bytes).map_err(|_| "Invalid ASN MMDB.")?;
+        if !reader.metadata().database_type.ends_with("-ASN") {
+            return Err("ASN MMDB must contain ASN records.".into());
+        }
+        reader
+            .verify()
+            .map_err(|_| "ASN MMDB failed structural verification.")?;
+        Ok(Self(reader))
+    }
+
+    fn open(path: &Path) -> Result<Option<Self>, String> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("Unable to open ASN MMDB.".into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_MMDB_SIZE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Unable to read ASN MMDB.")?;
+        Self::decode(bytes).map(Some)
+    }
+
+    fn lookup(&self, ip: IpAddr) -> Option<u32> {
+        self.0
+            .lookup(ip)
+            .ok()?
+            .decode::<AsnRecord>()
+            .ok()??
+            .autonomous_system_number
+            .filter(|asn| *asn != 0)
+    }
+}
+
+/// Use the configured country data and a separate optional ASN MMDB. A
+/// country-only or DAT database cannot answer autonomous-system queries.
+pub(crate) struct CorporateLookup {
+    country: Option<Arc<Membership>>,
+    asn: Option<AsnDb>,
+}
+
+impl CorporateLookup {
+    pub(crate) fn open(
+        root: &Path,
+        database: Database,
+        existing: Option<Arc<Membership>>,
+    ) -> Result<Self, String> {
+        let country = if existing.is_some() {
+            existing
+        } else {
+            let dat = !database.uses_dat()
+                || crate::resources::active(root)?
+                    .join("geoip-only-cn-private.dat")
+                    .is_file();
+            let mmdb = !database.uses_mmdb() || root.join(MMDB_NAME).is_file();
+            if dat && mmdb {
+                Some(Arc::new(Membership::open(root, database)?))
+            } else {
+                None
+            }
+        };
+        Ok(Self {
+            country,
+            asn: AsnDb::open(&root.join(ASN_NAME))?,
+        })
+    }
+
+    pub(crate) fn has_asn(&self) -> bool {
+        self.asn.is_some()
+    }
+
+    pub(crate) fn asn(&self, ip: IpAddr) -> Option<u32> {
+        self.asn.as_ref()?.lookup(ip)
+    }
+
+    pub(crate) fn country_cn(&self, ip: IpAddr) -> bool {
+        self.country.as_ref().is_some_and(|db| db.matches(ip))
     }
 }
 
@@ -237,7 +331,7 @@ pub fn validate_data(bytes: &[u8]) -> Result<(), String> {
 
 struct Policy {
     intelligence: Option<crate::intelligence::Intelligence>,
-    china: Option<Membership>,
+    china: Option<Arc<Membership>>,
     dns: Option<SocketAddr>,
     inner: Option<Arc<dyn AdaptiveRouter>>,
     stats: Arc<RouteStats>,
@@ -398,12 +492,19 @@ pub fn wrap(
     corporate: bool,
 ) -> Result<Arc<dyn AdaptiveRouter>, String> {
     let china = if use_geoip {
-        Some(Membership::open(&crate::resources::root()?, database)?)
+        Some(Arc::new(Membership::open(
+            &crate::resources::root()?,
+            database,
+        )?))
     } else {
         None
     };
     let intelligence = if corporate {
-        crate::intelligence::Intelligence::open(&crate::resources::root()?)?
+        crate::intelligence::Intelligence::open_with_geoip(
+            &crate::resources::root()?,
+            database,
+            china.clone(),
+        )?
     } else {
         None
     };
@@ -429,6 +530,10 @@ mod tests {
     // A synthetic MMDB with one 24-bit IPv4 node and two country records.
     // No third-party geolocation database or network access is needed.
     fn mmdb_fixture(ip_version: u8) -> Vec<u8> {
+        mmdb_fixture_kind(ip_version, false)
+    }
+
+    fn mmdb_fixture_kind(ip_version: u8, asn: bool) -> Vec<u8> {
         fn string(out: &mut Vec<u8>, value: &str) {
             assert!(value.len() < 29);
             out.push(0x40 | value.len() as u8);
@@ -443,8 +548,18 @@ mod tests {
             out
         }
 
-        let cn = country("CN");
-        let us = country("US");
+        fn autonomous_system(number: u32) -> Vec<u8> {
+            let mut out = vec![0xe1];
+            string(&mut out, "autonomous_system_number");
+            out.push(0xc4);
+            out.extend_from_slice(&number.to_be_bytes());
+            out
+        }
+        let (cn, us) = if asn {
+            (autonomous_system(132203), autonomous_system(15169))
+        } else {
+            (country("CN"), country("US"))
+        };
         let mut bytes = vec![0, 0, 17, 0, 0, (17 + cn.len()) as u8];
         bytes.extend_from_slice(&[0; 16]);
         bytes.extend(cn);
@@ -465,7 +580,10 @@ mod tests {
         string(&mut bytes, "build_epoch");
         bytes.extend_from_slice(&[1, 2, 1]);
         string(&mut bytes, "database_type");
-        string(&mut bytes, "GeoLite2-Country");
+        string(
+            &mut bytes,
+            if asn { "GeoLite2-ASN" } else { "GeoLite2-Country" },
+        );
         string(&mut bytes, "languages");
         bytes.extend_from_slice(&[1, 4]);
         string(&mut bytes, "en");
@@ -474,6 +592,28 @@ mod tests {
         string(&mut bytes, "en");
         string(&mut bytes, "Synthetic country fixture");
         bytes
+    }
+
+    #[test]
+    fn asn_lookup_is_separate_from_country() {
+        let db = AsnDb::decode(mmdb_fixture_kind(4, true)).unwrap();
+        assert_eq!(db.lookup("1.2.3.4".parse().unwrap()), Some(132203));
+        assert_eq!(db.lookup("192.0.2.1".parse().unwrap()), Some(15169));
+        assert!(AsnDb::decode(mmdb_fixture(4)).is_err());
+        assert!(Mmdb::decode(mmdb_fixture_kind(4, true)).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(ASN_NAME), mmdb_fixture_kind(4, true)).unwrap();
+        std::fs::write(
+            dir.path().join("corporate-intelligence.json"),
+            r#"{"asns":[132203]}"#,
+        )
+        .unwrap();
+        let intel =
+            crate::intelligence::Intelligence::open_with_geoip(dir.path(), Database::Dat, None)
+                .unwrap()
+                .unwrap();
+        assert!(intel.ip_matches("1.2.3.4".parse().unwrap()));
+        assert!(!intel.ip_matches("200.1.1.1".parse().unwrap()));
     }
 
     #[test]
