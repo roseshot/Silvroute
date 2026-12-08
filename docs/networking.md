@@ -29,7 +29,7 @@ state; macOS owns the utun IPv6 address and temporary service state.
 Closing the generation removes owned routes and addresses. Existing
 more-specific routes and policy routes can still bypass capture; this is
 not a kill switch. For the existing elevated Windows/macOS lease fixtures,
-set SILVROUTE_TEST_IPV6=1 on a disposable VM with native IPv6 egress.
+set SHADOWTUN_TEST_IPV6=1 on a disposable VM with native IPv6 egress.
 
 Opt in to `[tun].ipv6 = true` to accept native IPv6 TCP/UDP packets with
 MTU at least 1280. Automatic mode generates a fresh random /30 from
@@ -70,7 +70,7 @@ On Linux, the default `[tun].automatic = true` enables automatic IPv4 capture an
 systemd-resolved per-link DNS. Requires root, iproute2, coreutils timeout and a
 running systemd-resolved instance used by the system resolver. Leave name empty,
 omit address and ipv6_address, retain prefix 30 and MTU at least 576. The kernel allocates a fresh
-nonpersistent silvroute interface. Two /1 routes capture ordinary IPv4 traffic
+nonpersistent shadowtun interface. Two /1 routes capture ordinary IPv4 traffic
 without replacing the physical default; existing more-specific routes take
 precedence. The client verifies physical-interface-bound route lookups before
 and after installation, and configures the new link's DNS server as the generated IPv4 peer
@@ -126,9 +126,9 @@ The reconstructed packet has a local hop limit, not the remote TTL. Linux
 CI exercises the kernel ping socket in an isolated namespace using loopback,
 not a public internet endpoint. Windows/macOS have packet correlation
 tests and an opt-in elevated kernel loopback test. Set
-SILVROUTE_ICMP_TEST_INTERFACE to the actual loopback interface name
+SHADOWTUN_ICMP_TEST_INTERFACE to the actual loopback interface name
 (macOS lo0; Windows name accepted by if_nametoindex), then run
-`cargo test --locked --bin silvroute tun_ingress::icmp::direct::tests::privileged_raw_echo_uses_bound_kernel_socket -- --ignored --exact --nocapture`
+`cargo test --locked --bin shadowtun tun_ingress::icmp::direct::tests::privileged_raw_echo_uses_bound_kernel_socket -- --ignored --exact --nocapture`
 with administrator/root privileges. On Linux the isolated namespace test
 enables ping sockets only for its own effective group; production never
 changes ping_group_range. Linux installations must already permit ping
@@ -162,9 +162,9 @@ lease test, use an elevated disposable VM with an absolute path to a trusted
 official x64 Wintun DLL:
 
 ```powershell
-$env:SILVROUTE_DISPOSABLE_WINDOWS_VM = "1"
-$env:SILVROUTE_WINTUN_DLL = "C:\path\to\wintun.dll"
-cargo test --locked --bin silvroute tun_windows::tests::privileged_windows_capture_lease -- --ignored --exact --nocapture
+$env:SHADOWTUN_DISPOSABLE_WINDOWS_VM = "1"
+$env:SHADOWTUN_WINTUN_DLL = "C:\path\to\wintun.dll"
+cargo test --locked --bin shadowtun tun_windows::tests::privileged_windows_capture_lease -- --ignored --exact --nocapture
 ```
 
 The privileged test modifies the VM's active routes and must not run on a
@@ -173,7 +173,7 @@ end-to-end system resolver preference. On an elevated disposable macOS VM,
 the analogous test checks route acquisition, resolver publication and cleanup:
 
 ```sh
-sudo env SILVROUTE_DISPOSABLE_MACOS_VM=1 "$(command -v cargo)" test --locked --bin silvroute tun_macos::tests::privileged_macos_capture_lease -- --ignored --exact --nocapture
+sudo env SHADOWTUN_DISPOSABLE_MACOS_VM=1 "$(command -v cargo)" test --locked --bin shadowtun tun_macos::tests::privileged_macos_capture_lease -- --ignored --exact --nocapture
 ```
 
 Build and run only inside a disposable VM with a working physical IPv4 route.
@@ -186,9 +186,9 @@ Set `[tun].kill_switch = true` with automatic TUN enabled, or enable it in the
 Linux desktop controls. Requires root/CAP_NET_ADMIN, nftables, and a kernel
 supporting inet output base chains. Windows and macOS reject this option.
 Before connection starts, shadowTUN atomically creates its own
-`inet silvroute_guard` table with a default-drop local output chain. It never
+`inet shadowtun_guard` table with a default-drop local output chain. It never
 flushes other tables. Ordinary IPv4 and IPv6 output is permitted only over
-loopback, the current owned TUN index with its existing `silvroute*` interface-name
+loopback, the current owned TUN index with its existing `shadowtun*` interface-name
 prefix, or sockets carrying the worker's random
 nonzero firewall mark. Official transport, native DNS/bootstrap and Direct
 ICMP use that mark; this preserves explicit Direct routing, not a proxy-only
@@ -205,8 +205,8 @@ cleanup, or ambiguous nft command outcome may leave the table installed.
 An existing table prevents acquiring another guard. After confirming that
 no shadowTUN worker is running, inspect and remove **only** the owned table:
 
-    sudo nft list table inet silvroute_guard
-    sudo nft delete table inet silvroute_guard
+    sudo nft list table inet shadowtun_guard
+    sudo nft delete table inet shadowtun_guard
 
 This is local IP output protection in the client's network namespace, not a
 system-wide security boundary against privileged processes, packet sockets,

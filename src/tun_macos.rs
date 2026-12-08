@@ -93,7 +93,7 @@ unsafe impl Send for Lease {}
 
 impl Lease {
     fn new() -> io::Result<Self> {
-        let name = Owned::string("Silvroute DNS lease")?;
+        let name = Owned::string("shadowTUN DNS lease")?;
         // SAFETY: name is live and no callback/context is registered.
         let store = Owned::new(unsafe {
             SCDynamicStoreCreate(null(), name.0, None, std::ptr::null_mut())
@@ -307,7 +307,7 @@ pub(crate) fn acquire(name: &str, physical: &str, plan: AddressPlan) -> io::Resu
     install_routes(name, physical, plan)?;
     let lease = Lease::new()?;
     let id: u128 = rand::random();
-    let service = format!("State:/Network/Service/Silvroute-{id:032x}");
+    let service = format!("State:/Network/Service/shadowTUN-{id:032x}");
     // A fresh service identity and temporary values never overwrite global DNS
     // or another service. The IPv4 dictionary deliberately has no Router key.
     lease.publish(&format!("{service}/IPv4"), &ipv4)?;
@@ -360,14 +360,14 @@ mod tests {
     #[ignore = "requires an elevated disposable macOS VM"]
     fn privileged_macos_capture_lease() {
         assert_eq!(
-            std::env::var("SILVROUTE_DISPOSABLE_MACOS_VM").as_deref(),
+            std::env::var("SHADOWTUN_DISPOSABLE_MACOS_VM").as_deref(),
             Ok("1"),
             "refusing to alter routes outside an explicitly designated test VM"
         );
         let physical = lookup(PROBES[0], None).unwrap();
         assert!(!physical.starts_with("utun"));
         check_egress(&physical).unwrap();
-        let ipv6 = std::env::var("SILVROUTE_TEST_IPV6").as_deref() == Ok("1");
+        let ipv6 = std::env::var("SHADOWTUN_TEST_IPV6").as_deref() == Ok("1");
         if ipv6 {
             check_ipv6_egress(&physical).unwrap();
         }

@@ -21,8 +21,8 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="silvroute-gui-") as directory:
-        executable = pathlib.Path(directory) / "silvroute"
+    with tempfile.TemporaryDirectory(prefix="shadowtun-gui-") as directory:
+        executable = pathlib.Path(directory) / "shadowtun"
         shutil.copy2(args.executable.resolve(), executable)
         process = subprocess.Popen([str(executable)], cwd=directory)
         try:

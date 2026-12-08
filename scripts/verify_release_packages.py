@@ -127,8 +127,8 @@ CLIENT_ARCHIVES = (
     ("macos-arm64", "macho", 0x0100000c),
 )
 CLIENT_ASSETS = {
-    "silvroute-windows-x64.zip",
-    *(f"silvroute-{platform}.tar.gz" for platform, _, _ in CLIENT_ARCHIVES),
+    "shadowtun-windows-x64.zip",
+    *(f"shadowtun-{platform}.tar.gz" for platform, _, _ in CLIENT_ARCHIVES),
 }
 
 
@@ -143,12 +143,12 @@ def verify(dist, dependency_license, client_license):
         "LICENSE-shadowsocks-rust.txt": license_bytes,
         "config.example.toml": (client_license.parent / "config.example.toml").read_bytes(),
     }
-    verify_zip(dist / "silvroute-windows-x64.zip", {
-        **client_common, "silvroute.exe": ("pe", 0x8664),
+    verify_zip(dist / "shadowtun-windows-x64.zip", {
+        **client_common, "shadowtun.exe": ("pe", 0x8664),
     })
     for platform, kind, machine in CLIENT_ARCHIVES:
-        verify_tar(dist / f"silvroute-{platform}.tar.gz", {
-            **client_common, "silvroute": (kind, machine),
+        verify_tar(dist / f"shadowtun-{platform}.tar.gz", {
+            **client_common, "shadowtun": (kind, machine),
         })
     print("Verified client-only release assets, PE/ELF/Mach-O architectures, archive members and licenses.")
 

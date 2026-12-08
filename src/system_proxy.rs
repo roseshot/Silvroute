@@ -19,9 +19,12 @@ use windows_sys::Win32::{
         Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
     },
 };
-use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+use winreg::{
+    RegKey,
+    enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE},
+};
 
-const STATE_KEY: &str = r"Software\Silvroute\SystemProxy";
+const STATE_KEY: &str = r"Software\shadowTUN\SystemProxy";
 const JOURNAL: &str = "Recovery";
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -38,14 +41,28 @@ struct Recovery {
     applied: Settings,
 }
 
-struct Lock(HANDLE);
+struct Lock {
+    _legacy: NamedLock,
+    _current: NamedLock,
+}
 
 impl Lock {
     fn acquire() -> Result<Self, String> {
-        let name: Vec<u16> = "Global\\Silvroute-SystemProxy"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        // Exclude older clients while recovering their journal.
+        let legacy = NamedLock::acquire("Global\\Silvroute-SystemProxy")?;
+        let current = NamedLock::acquire("Global\\shadowTUN-SystemProxy")?;
+        Ok(Self {
+            _legacy: legacy,
+            _current: current,
+        })
+    }
+}
+
+struct NamedLock(HANDLE);
+
+impl NamedLock {
+    fn acquire(name: &str) -> Result<Self, String> {
+        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         // The named mutex covers every executable copy and Windows session.
         // It is acquired and released on the same thread.
         let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
@@ -61,7 +78,7 @@ impl Lock {
     }
 }
 
-impl Drop for Lock {
+impl Drop for NamedLock {
     fn drop(&mut self) {
         // SAFETY: This thread owns the mutex and its handle is valid until closed.
         unsafe {
@@ -221,8 +238,7 @@ fn recovery_action(current: &Settings, recovery: &Recovery) -> RecoveryAction {
     }
 }
 
-fn recover_locked() -> Result<(), String> {
-    let key = key()?;
+fn recover_record(key: &RegKey) -> Result<(), String> {
     let text: String = match key.get_value(JOURNAL) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -238,13 +254,27 @@ fn recover_locked() -> Result<(), String> {
         }
         RecoveryAction::AlreadyRestored => {}
         RecoveryAction::PreserveExternal => {
-            clear(&key)?;
+            clear(key)?;
             return Err(
                 "Windows proxy settings changed externally. They were not overwritten.".into(),
             );
         }
     }
-    clear(&key)
+    clear(key)
+}
+
+fn recover_locked() -> Result<(), String> {
+    // Read an old journal only if it exists. Restore only settings it owns,
+    // under both mutexes; never copy the old journal into the new namespace.
+    match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+        r"Software\Silvroute\SystemProxy",
+        KEY_READ | KEY_WRITE,
+    ) {
+        Ok(legacy) => recover_record(&legacy)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err("Unable to inspect the previous proxy recovery record.".into()),
+    }
+    recover_record(&key()?)
 }
 
 /// Recover a previous unclean shutdown without competing with an active owner.

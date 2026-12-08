@@ -8,13 +8,25 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW},
 };
 
-pub struct Instance(HANDLE);
+pub struct Instance {
+    _legacy: NamedInstance,
+    _current: NamedInstance,
+}
+
+struct NamedInstance(HANDLE);
 
 pub fn acquire() -> Option<Instance> {
-    let name: Vec<u16> = "Local\\Silvroute-Instance"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    // Do not run alongside an older client during the rename.
+    let legacy = acquire_named("Local\\Silvroute-Instance")?;
+    let current = acquire_named("Local\\shadowTUN-Instance")?;
+    Some(Instance {
+        _legacy: legacy,
+        _current: current,
+    })
+}
+
+fn acquire_named(name: &str) -> Option<NamedInstance> {
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     // SAFETY: The name is NUL-terminated and the returned handle is owned.
     let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
     if handle.is_null() {
@@ -23,7 +35,7 @@ pub fn acquire() -> Option<Instance> {
     }
     // SAFETY: The handle remains valid while the wait executes.
     match unsafe { WaitForSingleObject(handle, 0) } {
-        WAIT_OBJECT_0 | WAIT_ABANDONED => Some(Instance(handle)),
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Some(NamedInstance(handle)),
         result => {
             // SAFETY: This handle was opened successfully but is not owned.
             unsafe { CloseHandle(handle) };
@@ -52,7 +64,7 @@ fn notify(message: &str) {
     }
 }
 
-impl Drop for Instance {
+impl Drop for NamedInstance {
     fn drop(&mut self) {
         // SAFETY: The main thread holds the mutex until the GUI exits.
         unsafe {

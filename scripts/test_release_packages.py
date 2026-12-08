@@ -60,9 +60,9 @@ class PackageChecks(unittest.TestCase):
             dependency_license.write_bytes(b"dependency license")
             config = b"[client]\n"
             (root / "config.example.toml").write_bytes(config)
-            windows = dist / "silvroute-windows-x64.zip"
+            windows = dist / "shadowtun-windows-x64.zip"
             windows_members = {
-                "silvroute.exe": pe(),
+                "shadowtun.exe": pe(),
                 "LICENSE.txt": license_path.read_bytes(),
                 "LICENSE-shadowsocks-rust.txt": dependency_license.read_bytes(),
                 "config.example.toml": config.replace(b"\n", b"\r\n"),
@@ -73,16 +73,16 @@ class PackageChecks(unittest.TestCase):
             for platform, kind, machine in CLIENT_ARCHIVES:
                 binary = elf(machine) if kind == "elf" else macho(machine)
                 members = {
-                    "silvroute": binary,
+                    "shadowtun": binary,
                     "LICENSE.txt": license_path.read_bytes(),
                     "LICENSE-shadowsocks-rust.txt": dependency_license.read_bytes(),
                     "config.example.toml": config,
                 }
-                with tarfile.open(dist / f"silvroute-{platform}.tar.gz", "w:gz") as archive:
+                with tarfile.open(dist / f"shadowtun-{platform}.tar.gz", "w:gz") as archive:
                     for name, data in members.items():
                         info = tarfile.TarInfo(name)
                         info.size = len(data)
-                        info.mode = 0o755 if name == "silvroute" else 0o644
+                        info.mode = 0o755 if name == "shadowtun" else 0o644
                         archive.addfile(info, io.BytesIO(data))
             verify(dist, dependency_license, license_path)
             extra = dist / "ssserver.exe"
@@ -97,12 +97,12 @@ class PackageChecks(unittest.TestCase):
                 verify(dist, dependency_license, license_path)
 
     def test_zip_rejects_invalid_members(self):
-        expected = {"silvroute.exe": ("pe", 0x8664), "LICENSE.txt": b"license\n"}
+        expected = {"shadowtun.exe": ("pe", 0x8664), "LICENSE.txt": b"license\n"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "client.zip"
             for case in ("valid", "wrong_arch", "missing", "duplicate", "traversal", "symlink", "directory"):
                 with zipfile.ZipFile(path, "w") as archive:
-                    archive.writestr("silvroute.exe", pe(0x14c) if case == "wrong_arch" else pe())
+                    archive.writestr("shadowtun.exe", pe(0x14c) if case == "wrong_arch" else pe())
                     if case != "missing":
                         archive.writestr("LICENSE.txt", b"license\r\n")
                     if case == "duplicate":
@@ -115,7 +115,7 @@ class PackageChecks(unittest.TestCase):
                         info = zipfile.ZipInfo("link")
                         info.create_system = 3
                         info.external_attr = (stat.S_IFLNK | 0o777) << 16
-                        archive.writestr(info, b"silvroute.exe")
+                        archive.writestr(info, b"shadowtun.exe")
                     elif case == "directory":
                         archive.writestr("extra/", b"")
                 if case == "valid":
@@ -125,12 +125,12 @@ class PackageChecks(unittest.TestCase):
                         verify_zip(path, expected)
 
     def test_tar_executable_mode_and_link(self):
-        expected = {"silvroute": ("elf", 62), "LICENSE.txt": b"license"}
+        expected = {"shadowtun": ("elf", 62), "LICENSE.txt": b"license"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "package.tar.gz"
             for mode, link in [(0o755, False), (0o644, False), (0o755, True)]:
                 with tarfile.open(path, "w:gz") as archive:
-                    binary = tarfile.TarInfo("./silvroute")
+                    binary = tarfile.TarInfo("./shadowtun")
                     binary.mode = mode
                     if link:
                         binary.type = tarfile.SYMTYPE

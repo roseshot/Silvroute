@@ -120,9 +120,9 @@ impl Settings {
             return &self.name;
         }
         if cfg!(windows) {
-            "Silvroute"
+            "shadowTUN"
         } else if cfg!(target_os = "linux") {
-            "silvroute0"
+            "shadowtun0"
         } else {
             // macOS chooses a free utun unit when no name is provided.
             ""
@@ -1342,7 +1342,7 @@ mod tests {
             ..Settings::default()
         };
         assert!(settings.validate(false).is_err());
-        settings.name = "silvroute-test".into();
+        settings.name = "shadowtun-test".into();
         settings.outbound_interface = settings.name.clone();
         assert!(settings.validate(false).is_err());
         settings.outbound_interface = "physical-test".into();

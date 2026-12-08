@@ -14,7 +14,7 @@ shadowTUN is a client-only project. Do not implement or modify servers, add stan
 - Use rustdoc for module contracts and public interfaces. Use inline comments only for non-obvious reasoning, invariants, platform constraints, or safety requirements.
 - Do not restate straightforward code in comments.
 - Do not include real server credentials or share URLs in tests, logs, examples, or commits.
-- Use the unmodified, exact official Shadowsocks dependencies in Cargo.toml and Cargo.lock. Do not patch, fork, vendor or override upstream source. All shadowTUN policy, DNS, inbound and observation logic belongs in this repository. Format with `cargo fmt --package silvroute`, then run cargo clippy and cargo test. Verify the proxy lifecycle on Windows, Linux and macOS and native desktop integrations on the platforms where they are implemented before releasing.
+- Use the unmodified, exact official Shadowsocks dependencies in Cargo.toml and Cargo.lock. Do not patch, fork, vendor or override upstream source. All shadowTUN policy, DNS, inbound and observation logic belongs in this repository. Format with `cargo fmt --package shadowtun`, then run cargo clippy and cargo test. Verify the proxy lifecycle on Windows, Linux and macOS and native desktop integrations on the platforms where they are implemented before releasing.
 
 ## Commit messages
 

@@ -36,7 +36,7 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let mut nav = column![
-            text("Silvroute").size(27),
+            text("shadowTUN").size(27),
             text("SYSTEM NETWORK CLIENT").size(11)
         ]
         .spacing(12);

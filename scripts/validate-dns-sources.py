@@ -449,12 +449,12 @@ def forward_http(port, target, name, credentials):
         if observed != {
             "path": "/fixture?query=1", "host": authority,
             "proxy_authorization": False, "private_header": False,
-            "via": "1.1 silvroute",
+            "via": "1.1 shadowtun",
         }:
             raise AssertionError(f"Invalid origin request: {observed}")
         if response.getheader("X-Private-Response") is not None:
             raise AssertionError("Hop-by-hop response header was forwarded")
-        if response.getheader("Via") != "1.1 silvroute":
+        if response.getheader("Via") != "1.1 shadowtun":
             raise AssertionError("Missing proxy Via on response")
         return int(response.getheader("X-Fixture-Origin-Port"))
     finally:
@@ -479,7 +479,7 @@ def forward(ports, target, name, protocol, credentials=None):
             _, udp, response_header = udp_associate(stack, ports[0], target, credentials)
             encoded = name.encode("ascii")
             header = bytes([0, 0, 0, 3, len(encoded)]) + encoded + struct.pack("!H", target)
-            payload = f"Silvroute-named-UDP:{name}".encode("ascii")
+            payload = f"shadowTUN-named-UDP:{name}".encode("ascii")
             # Two exchanges also exercise the established UDP destination pin.
             for sequence in range(2):
                 data = bytes([sequence]) + payload
@@ -619,7 +619,7 @@ def run(executable, server_executable, output):
     rejected = []
     auth_cases = []
     transport_isolation = None
-    with tempfile.TemporaryDirectory(prefix="silvroute-dns-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="shadowtun-dns-") as directory, ExitStack() as stack:
         folder = Path(directory)
         binary = folder / executable.name
         shutil.copy2(executable, binary)

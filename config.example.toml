@@ -29,7 +29,7 @@ automatic = true
 kill_switch = false
 # Opt-in IPv6, MTU >= 1280. Automatic mode owns IPv6 addresses/routes and requires physical IPv6 egress.
 ipv6 = false
-# Leave the name empty for the platform default (Silvroute, silvroute0 or utun).
+# Leave the name empty for the platform default (shadowTUN, shadowtun0 or utun).
 name = ""
 # Automatic mode generates addresses per connection. Manual mode requires address.
 # address = "198.19.1.1"

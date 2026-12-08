@@ -1,4 +1,4 @@
-//! HTTP/1.x proxy semantics owned by Silvroute; Hyper handles message framing and
+//! HTTP/1.x proxy semantics owned by shadowTUN; Hyper handles message framing and
 //! upgrades. Use the native outbound HTTP pool and routed TCP tunnel.
 
 use std::{
@@ -62,7 +62,7 @@ impl Proxy {
             let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
             response.headers_mut().insert(
                 header::PROXY_AUTHENTICATE,
-                HeaderValue::from_static("Basic realm=\"Silvroute\", charset=\"UTF-8\""),
+                HeaderValue::from_static("Basic realm=\"shadowTUN\", charset=\"UTF-8\""),
             );
             return Ok(response);
         }
@@ -132,9 +132,9 @@ impl Proxy {
 
 fn via(version: Version) -> HeaderValue {
     HeaderValue::from_static(match version {
-        Version::HTTP_10 => "1.0 silvroute",
-        Version::HTTP_2 => "2 silvroute",
-        _ => "1.1 silvroute",
+        Version::HTTP_10 => "1.0 shadowtun",
+        Version::HTTP_2 => "2 shadowtun",
+        _ => "1.1 shadowtun",
     })
 }
 

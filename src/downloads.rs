@@ -19,7 +19,7 @@ fn client() -> Result<Client, String> {
         .no_proxy()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
-        .user_agent("Silvroute")
+        .user_agent("shadowTUN")
         .build()
         .map_err(|_| "Unable to initialize HTTPS client.".into())
 }

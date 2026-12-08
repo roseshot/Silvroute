@@ -6,14 +6,41 @@ use std::{
     process::{Command, Stdio},
 };
 
-const TABLE: &str = "silvroute_guard";
+const TABLE: &str = "shadowtun_guard";
 
-fn nft(script: &str) -> io::Result<()> {
-    let path = if Path::new("/usr/sbin/nft").is_file() {
+fn nft_path() -> &'static str {
+    if Path::new("/usr/sbin/nft").is_file() {
         "/usr/sbin/nft"
     } else {
         "/usr/bin/nft"
-    };
+    }
+}
+
+fn check_legacy_guard() -> io::Result<()> {
+    let output = Command::new("/usr/bin/timeout")
+        .args(["--kill-after=1s", "3s", nft_path(), "-j", "list", "tables"])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("Unable to inspect existing nftables tables"));
+    }
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+    let tables = document["nftables"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("Invalid nftables table listing"))?;
+    if tables.iter().any(|entry| {
+        entry["table"]["family"].as_str() == Some("inet")
+            && entry["table"]["name"].as_str() == Some("silvroute_guard")
+    }) {
+        return Err(io::Error::other(
+            "A previous client output filter remains; follow the upgrade recovery instructions",
+        ));
+    }
+    Ok(())
+}
+
+fn nft(script: &str) -> io::Result<()> {
+    let path = nft_path();
     let mut child = Command::new("/usr/bin/timeout")
         .args(["--kill-after=1s", "3s", path, "-f", "-"])
         .stdin(Stdio::piped())
@@ -45,7 +72,7 @@ fn rules(mark: u32) -> String {
          add set inet {TABLE} tunnel {{ type iface_index; }}\n\
          add chain inet {TABLE} output {{ type filter hook output priority filter; policy drop; }}\n\
          add rule inet {TABLE} output oifname \"lo\" accept\n\
-         add rule inet {TABLE} output meta oif @tunnel oifname \"silvroute*\" accept\n\
+         add rule inet {TABLE} output meta oif @tunnel oifname \"shadowtun*\" accept\n\
          add rule inet {TABLE} output meta mark {mark} accept\n\
          add rule inet {TABLE} output ip protocol udp udp sport 68 udp dport 67 accept\n\
          add rule inet {TABLE} output ip6 nexthdr udp udp sport 546 udp dport 547 accept\n\
@@ -59,6 +86,7 @@ pub(crate) struct Lease {
 
 impl Lease {
     pub(crate) fn acquire() -> io::Result<Self> {
+        check_legacy_guard()?;
         let mark = rand::random::<u32>() | 0x8000_0000;
         nft(&rules(mark))?;
         Ok(Self { mark })
@@ -96,9 +124,9 @@ mod tests {
     #[test]
     fn filter_has_no_established_or_uid_bypass() {
         let script = rules(0x8123_4567);
-        assert!(script.starts_with("create table inet silvroute_guard\n"));
+        assert!(script.starts_with("create table inet shadowtun_guard\n"));
         assert!(script.contains("policy drop"));
-        assert!(script.contains("meta oif @tunnel oifname \"silvroute*\" accept"));
+        assert!(script.contains("meta oif @tunnel oifname \"shadowtun*\" accept"));
         assert!(script.contains("meta mark 2166572391 accept"));
         assert!(!script.contains("ct state"));
         assert!(!script.contains("skuid"));
@@ -120,21 +148,21 @@ mod tests {
         let run = |args: &[&str]| {
             assert!(Command::new(ip).args(args).status().unwrap().success());
         };
-        run(&["link", "add", "silvroute-test", "type", "dummy"]);
-        run(&["link", "set", "silvroute-test", "up"]);
-        run(&["addr", "add", "192.0.2.2/24", "dev", "silvroute-test"]);
+        run(&["link", "add", "shadowtun-test", "type", "dummy"]);
+        run(&["link", "set", "shadowtun-test", "up"]);
+        run(&["addr", "add", "192.0.2.2/24", "dev", "shadowtun-test"]);
         run(&[
             "-6",
             "addr",
             "add",
             "2001:db8::2/64",
             "dev",
-            "silvroute-test",
+            "shadowtun-test",
             "nodad",
         ]);
         // SAFETY: static NUL-terminated interface name; lookup is local to
         // this process's network namespace, unlike a potentially shared sysfs.
-        let index = u64::from(unsafe { libc::if_nametoindex(c"silvroute-test".as_ptr()) });
+        let index = u64::from(unsafe { libc::if_nametoindex(c"shadowtun-test".as_ptr()) });
         assert_ne!(index, 0);
         let send = |destination: &str, mark: Option<u32>| {
             let destination: SocketAddr = destination.parse().unwrap();
@@ -168,8 +196,8 @@ mod tests {
         // An index that now belongs to an ordinary physical interface
         // must not be trusted even if a stale set element survived a crash.
         lease.set_tunnel(Some(index)).unwrap();
-        run(&["link", "set", "silvroute-test", "down"]);
-        run(&["link", "set", "silvroute-test", "name", "fixture0"]);
+        run(&["link", "set", "shadowtun-test", "down"]);
+        run(&["link", "set", "shadowtun-test", "name", "fixture0"]);
         run(&["link", "set", "fixture0", "up"]);
         run(&[
             "-6",

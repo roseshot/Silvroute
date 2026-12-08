@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const VALUE: &str = "Silvroute";
+const VALUE: &str = "shadowTUN";
 
 fn command() -> Result<String, String> {
     let path = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
@@ -48,6 +48,12 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         return Err("A different shadowTUN startup entry already exists.".into());
     }
     if enabled {
+        // Never create a second logon registration alongside an old client.
+        match key.get_value::<String, _>("Silvroute") {
+            Ok(_) => return Err("Disable the previous client's logon registration first.".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err("Unable to inspect the previous startup registration.".into()),
+        }
         key.set_value(VALUE, &command)
             .map_err(|_| "Unable to enable Windows startup.".into())
     } else if existing.is_some() {

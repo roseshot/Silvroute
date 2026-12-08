@@ -30,7 +30,7 @@ The only application configuration is config.toml beside the executable. Copy [c
 
 ```text
 shadowTUN/
-  silvroute.exe (Windows) or silvroute (Linux/macOS)
+  shadowtun.exe (Windows) or shadowtun (Linux/macOS)
   config.toml
   resources/
     geosite.dat
@@ -112,3 +112,19 @@ Only one shadowTUN instance may run per interactive Windows session. A second la
 ## Desktop interface
 
 shadowTUN uses native Iced with the tiny-skia software renderer. The seven-page desktop shell separates Overview, Profiles, Routing, DNS, Network, Diagnostics and Settings. Overview presents the generation's actual bound tunnel address plan, device MTU and physical interface; manual IPv6 configuration is explicitly unverified. Transport counters are sampled at one second intervals and retain at most 60 rate samples. They measure proxy transport, not all host traffic. The session notice history is bounded to 64 entries and is not persisted. System, Light and Dark appearance choices apply to the current GUI session. Connecting remains independent of page navigation and appearance changes. No WebView or GPU backend is added.
+
+## Upgrading from Silvroute
+
+This pre-release rename changes the executable, release assets, Windows startup
+registration, TUN interfaces and Linux output protection table. Stop and quit
+all older client instances before installing shadowTUN. The configuration schema
+is unchanged; retain your private config.toml and resources in the writable
+portable directory. Remove an old Windows logon registration through the old
+client before moving or deleting its executable. If the old client crashed,
+restore its proxy settings using that client before upgrading; shadowTUN also
+checks the legacy recovery record before acquiring a new system proxy lease.
+On Linux, an existing `inet silvroute_guard` table is not adopted or deleted
+by the renamed client. After confirming the old worker is stopped, inspect it
+and follow the old client's recovery instructions before connecting. Never flush
+unrelated firewall rules. Update your desktop launchers, automation, test
+commands and environment variables to the new names.

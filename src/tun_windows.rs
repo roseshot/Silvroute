@@ -178,7 +178,7 @@ pub(crate) fn configure_device(
     // The upstream device opens by name before trying creation. A fresh random
     // alias and GUID avoid reconfiguring a manually created or stale adapter.
     let guid: u128 = rand::random();
-    let name = format!("Silvroute-{guid:032x}");
+    let name = format!("shadowTUN-{guid:032x}");
     let alias: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     let mut luid = NET_LUID_LH { Value: 0 };
     // SAFETY: alias is NUL-terminated and the LUID output is writable.
@@ -423,15 +423,15 @@ mod tests {
         use tun::{AbstractDevice, AbstractDeviceExt};
 
         assert_eq!(
-            std::env::var("SILVROUTE_DISPOSABLE_WINDOWS_VM").as_deref(),
+            std::env::var("SHADOWTUN_DISPOSABLE_WINDOWS_VM").as_deref(),
             Ok("1"),
             "refusing to alter routes outside an explicitly designated test VM"
         );
-        let driver = std::path::PathBuf::from(std::env::var_os("SILVROUTE_WINTUN_DLL").unwrap());
+        let driver = std::path::PathBuf::from(std::env::var_os("SHADOWTUN_WINTUN_DLL").unwrap());
         assert!(driver.is_absolute() && driver.is_file());
         let physical = best_interface(PROBES[0]).unwrap();
         check_egress(physical).unwrap();
-        let ipv6 = std::env::var("SILVROUTE_TEST_IPV6").as_deref() == Ok("1");
+        let ipv6 = std::env::var("SHADOWTUN_TEST_IPV6").as_deref() == Ok("1");
         if ipv6 {
             check_ipv6_egress(physical).unwrap();
         }

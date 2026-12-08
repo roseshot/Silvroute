@@ -84,10 +84,10 @@ The release workflow prepares portable client archives:
 
 | Platform | Archive |
 | --- | --- |
-| Windows x64 | `silvroute-windows-x64.zip` |
-| Linux x64 | `silvroute-linux-x64.tar.gz` |
-| Linux ARM64 | `silvroute-linux-arm64.tar.gz` |
-| macOS ARM64 | `silvroute-macos-arm64.tar.gz` |
+| Windows x64 | `shadowtun-windows-x64.zip` |
+| Linux x64 | `shadowtun-linux-x64.tar.gz` |
+| Linux ARM64 | `shadowtun-linux-arm64.tar.gz` |
+| macOS ARM64 | `shadowtun-macos-arm64.tar.gz` |
 
 Verify the archive using the release's `SHA256SUMS.txt` and extract it to a
 writable directory. macOS packages are portable executables, not app bundles.
@@ -125,9 +125,9 @@ Local readiness does not prove remote connectivity or credential validity.
 
 ## Configuration
 
-The project was renamed from Silvroute to shadowTUN. Existing executable names,
-release archive names, configuration format and OS resource identifiers are
-unchanged by the repository rename.
+The executable, release archives and runtime resource names use `shadowtun` or
+`shadowTUN`. The portable configuration schema is unchanged. Before replacing
+an older build, follow the [upgrade safety notes](docs/configuration.md#upgrading-from-silvroute).
 
 shadowTUN stores its single application configuration in `config.toml` beside
 the executable. Copy [config.example.toml](config.example.toml) or select
@@ -136,7 +136,7 @@ editing configuration or refreshing resources.
 
 ```text
 shadowTUN/
-  silvroute.exe or silvroute
+  shadowtun.exe or shadowtun
   config.toml
   resources/
 ```
@@ -187,8 +187,8 @@ cargo +1.100.1 build --locked --release --target x86_64-pc-windows-msvc
 cargo +1.100.1 build --locked --release
 ```
 
-Output: `target/x86_64-pc-windows-msvc/release/silvroute.exe` on Windows;
-`target/release/silvroute` on Linux/macOS.
+Output: `target/x86_64-pc-windows-msvc/release/shadowtun.exe` on Windows;
+`target/release/shadowtun` on Linux/macOS.
 
 Python 3 is required for validation and packaging scripts, not ordinary
 client builds. See the [development and release guide](docs/development.md).

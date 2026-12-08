@@ -12,7 +12,7 @@ Build an optimized Windows x64 client, fetch the pinned dependency with scripts/
 run the executable on a real Windows desktop. Use a test profile and a controlled
 server and resource data set. Do not enable the system proxy merely to benchmark.
 
-In PowerShell, find the PID using `Get-Process silvroute`, then run:
+In PowerShell, find the PID using `Get-Process shadowtun`, then run:
 
 ```powershell
 ./scripts/measure-memory.ps1 -ProcessId 1234 -Phase idle -WarmupSeconds 15 -Samples 60

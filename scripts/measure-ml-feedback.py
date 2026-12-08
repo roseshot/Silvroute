@@ -28,7 +28,7 @@ from memory_fixture import Echo, EchoServer, connect_socks, exchange, negotiate_
 PHASE = "release-ml-named-feedback"
 WARMUP_NAMES = 2304
 WORKERS = 8
-SUFFIX = ".silvroute-ci.example.com"
+SUFFIX = ".shadowtun-ci.example.com"
 
 
 class Resolver(socketserver.BaseRequestHandler):
@@ -100,9 +100,9 @@ def run(executable, server_executable, output):
     password = fixture_secret()
     output.mkdir(parents=True, exist_ok=True)
     sampler = Path(__file__).with_name("measure-memory.ps1").resolve()
-    with tempfile.TemporaryDirectory(prefix="silvroute-ml-feedback-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="shadowtun-ml-feedback-") as directory, ExitStack() as stack:
         folder = Path(directory)
-        binary = folder / "silvroute.exe"
+        binary = folder / "shadowtun.exe"
         shutil.copyfile(executable, binary)
         direct = resolver(stack, False)
         remote = resolver(stack, True)

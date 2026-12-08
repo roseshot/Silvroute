@@ -124,7 +124,7 @@ intermediate commits, pull requests or development branches.
 
 - Optional Linux output protection uses an independent nftables lease across
   generations, a random worker socket mark, an atomically updated TUN index
-  set with the existing `silvroute*` name-prefix constraint and default-drop IPv4/IPv6 output. Preserve explicit Direct routing and
+  set with the existing `shadowtun*` name-prefix constraint and default-drop IPv4/IPv6 output. Preserve explicit Direct routing and
   narrow network configuration exceptions. Terminal failures stay blocked
   until disconnect; crash recovery is explicit owned-table removal.
   Windows/macOS protection and real firewall coexistence remain unverified.

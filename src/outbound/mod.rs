@@ -1,4 +1,4 @@
-//! Official Shadowsocks transport, explicitly driven by Silvroute's routing plans.
+//! Official Shadowsocks transport, explicitly driven by shadowTUN's routing plans.
 pub(crate) mod http;
 mod tcp;
 pub(crate) use tcp::Tunnel;

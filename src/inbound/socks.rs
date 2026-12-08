@@ -1,5 +1,5 @@
 //! SOCKS5 negotiation and command handling. Wire address/response codecs
-//! come from shadowsocks; the listener and state machine belong to Silvroute.
+//! come from shadowsocks; the listener and state machine belong to shadowTUN.
 
 use std::{io, net::SocketAddr, sync::Arc};
 

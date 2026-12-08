@@ -9,7 +9,7 @@ use std::{io, path::Path, process::Command};
 
 const CAPTURE: [&str; 2] = ["0.0.0.0/1", "128.0.0.0/1"];
 const PROBES: [&str; 2] = ["1.1.1.1", "208.67.222.222"];
-pub(crate) const NAME_TEMPLATE: &str = "silvroute%d";
+pub(crate) const NAME_TEMPLATE: &str = "shadowtun%d";
 
 fn command(program: &str, args: &[&str]) -> io::Result<String> {
     // Absolute paths, no shell, inherited PATH is not used for privileged tools.
@@ -81,7 +81,11 @@ pub(crate) fn addresses_available(plan: AddressPlan) -> io::Result<bool> {
 
 pub(crate) fn discover_egress() -> io::Result<String> {
     let name = route_device(PROBES[0], None)?;
-    if name == "lo" || name.starts_with("silvroute") || route_device(PROBES[1], None)? != name {
+    if name == "lo"
+        || name.starts_with("shadowtun")
+        || name.starts_with("silvroute")
+        || route_device(PROBES[1], None)? != name
+    {
         return Err(io::Error::other(
             "No unambiguous IPv4 egress; configure an explicit interface",
         ));
@@ -295,7 +299,7 @@ mod tests {
         let routes = ip(&["-6", "route", "show", "table", "main"]).unwrap();
         assert!(routes.contains("8000::/1 dev fixture0"));
         assert!(!routes.contains(&name));
-        assert!(!routes.contains("::/1 dev silvroute"));
+        assert!(!routes.contains("::/1 dev shadowtun"));
     }
 
     #[test]

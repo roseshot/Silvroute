@@ -44,7 +44,7 @@ impl App {
             .on_press_maybe(editable.then_some(Message::StartProxyOnLogin(
                 !self.proxies.start_proxy_on_login
             ))),
-            text("Use your desktop's startup launcher to run silvroute --startup.").size(13),
+            text("Use your desktop's startup launcher to run shadowtun --startup.").size(13),
         ]
         .spacing(8);
 

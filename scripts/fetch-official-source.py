@@ -52,7 +52,7 @@ def main():
         raise ValueError("Candidate builds require an explicit verified tag and commit")
     tracked = git(ROOT, "ls-files").splitlines()
     if any(path.startswith("patches/") or path == "scripts/prepare-core.py" for path in tracked):
-        raise ValueError("Silvroute V1 must not contain upstream source patches")
+        raise ValueError("shadowTUN V1 must not contain upstream source patches")
     if re.search(r"(?m)^\[patch\.", original) or "local-routing-extension" in original:
         raise ValueError("Upstream source overrides and custom upstream features are forbidden")
     lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")

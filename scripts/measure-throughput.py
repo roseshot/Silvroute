@@ -112,9 +112,9 @@ def trial(binary, folder, ports, target, enabled, password):
 def run(executable, server_executable, output):
     password = fixture_secret()
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="silvroute-throughput-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="shadowtun-throughput-") as directory, ExitStack() as stack:
         folder = Path(directory)
-        binary = folder / "silvroute.exe"
+        binary = folder / "shadowtun.exe"
         shutil.copyfile(executable, binary)
         subprocess.run([
             sys.executable, str(Path(__file__).with_name("generate-geosite-fixture.py")),

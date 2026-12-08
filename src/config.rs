@@ -290,7 +290,7 @@ impl Profile {
             .local
             .push(LocalInstanceConfig::with_local_config(socks));
 
-        // Silvroute owns a mixed TCP listener at the SOCKS port. Add a dedicated
+        // shadowTUN owns a mixed TCP listener at the SOCKS port. Add a dedicated
         // HTTP listener only when its port differs.
         if http_port != socks_port {
             let mut http = LocalConfig::new_with_addr(

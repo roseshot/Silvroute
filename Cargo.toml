@@ -1,9 +1,9 @@
 [package]
-name = "silvroute"
+name = "shadowtun"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
-description = "A TUN-first Shadowsocks network client with adaptive routing and optional native local proxies"
+description = "Shadow TCP/UDP Network Client — TUN-first, cross-platform Shadowsocks client"
 license = "AGPL-3.0-only"
 publish = false
 

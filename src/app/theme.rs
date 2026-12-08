@@ -1,4 +1,4 @@
-//! Silvroute appearance tokens. System mode uses Iced's platform theme.
+//! shadowTUN appearance tokens. System mode uses Iced's platform theme.
 use iced::{Color, Theme, theme::Palette, widget::container};
 use std::sync::OnceLock;
 
@@ -7,7 +7,7 @@ pub(super) fn light() -> Theme {
     THEME
         .get_or_init(|| {
             Theme::custom(
-                "Silvroute Light",
+                "shadowTUN Light",
                 Palette {
                     background: Color::from_rgb8(245, 247, 250),
                     text: Color::from_rgb8(23, 32, 51),
@@ -26,7 +26,7 @@ pub(super) fn dark() -> Theme {
     THEME
         .get_or_init(|| {
             Theme::custom(
-                "Silvroute Dark",
+                "shadowTUN Dark",
                 Palette {
                     background: Color::from_rgb8(16, 20, 28),
                     text: Color::from_rgb8(237, 242, 250),

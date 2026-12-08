@@ -32,7 +32,7 @@ const RETRY_SUPPRESSION: Duration = Duration::from_secs(3);
 
 type CacheKey = (String, SocketAddr, bool);
 // Only a bounded decision bit is cached, not the alias names. ACL is immutable
-// within the Silvroute service generation.
+// within the shadowTUN service generation.
 type Answer = Result<(Vec<IpAddr>, bool), DnsFailure>;
 
 pub(crate) struct ResolvedCandidates {

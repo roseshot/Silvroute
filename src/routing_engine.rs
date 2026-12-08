@@ -55,7 +55,7 @@ impl Engine {
         self.ecs
     }
     pub(crate) fn explicit_proxy_rule(&self, target: &Address) -> Option<bool> {
-        // The current Silvroute policy compiles domain-only GeoSite rules.
+        // The current shadowTUN policy compiles domain-only GeoSite rules.
         // IP-only GeoIP / IP ACLs are deliberately outside the V1 scope.
         match target {
             Address::DomainNameAddress(host, _) => {

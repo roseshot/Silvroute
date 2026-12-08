@@ -61,7 +61,7 @@ jobs:
           }
           git ls-files --error-unmatch Cargo.lock
       - name: Verify Rust formatting
-        run: cargo fmt --package silvroute -- --check
+        run: cargo fmt --package shadowtun -- --check
       - name: Lint all targets with Clippy
         run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - name: Run all target tests
@@ -71,11 +71,11 @@ jobs:
       - name: Package portable Windows client ZIP
         run: |
           New-Item -ItemType Directory -Path dist, client-package -Force | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/silvroute.exe client-package/
+          Copy-Item target/x86_64-pc-windows-msvc/release/shadowtun.exe client-package/
           Copy-Item LICENSE client-package/LICENSE.txt
           Copy-Item official-upstream/LICENSE client-package/LICENSE-shadowsocks-rust.txt
           Copy-Item config.example.toml client-package/
-          Compress-Archive -Path client-package/* -DestinationPath dist/silvroute-windows-x64.zip
+          Compress-Archive -Path client-package/* -DestinationPath dist/shadowtun-windows-x64.zip
       - name: Upload Windows release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,11 +129,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist client-package
-          cp target/release/silvroute client-package/
+          cp target/release/shadowtun client-package/
           cp LICENSE client-package/LICENSE.txt
           cp official-upstream/LICENSE client-package/LICENSE-shadowsocks-rust.txt
           cp config.example.toml client-package/
-          tar -C client-package -czf "dist/silvroute-linux-$ARCH.tar.gz" .
+          tar -C client-package -czf "dist/shadowtun-linux-$ARCH.tar.gz" .
       - name: Upload Linux release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -169,11 +169,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist client-package
-          cp target/release/silvroute client-package/
+          cp target/release/shadowtun client-package/
           cp LICENSE client-package/LICENSE.txt
           cp official-upstream/LICENSE client-package/LICENSE-shadowsocks-rust.txt
           cp config.example.toml client-package/
-          COPYFILE_DISABLE=1 tar -C client-package -czf dist/silvroute-macos-arm64.tar.gz .
+          COPYFILE_DISABLE=1 tar -C client-package -czf dist/shadowtun-macos-arm64.tar.gz .
       - name: Upload macOS release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -203,7 +203,7 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --dir dist --pattern 'silvroute-windows-x64.zip' --pattern 'silvroute-*.tar.gz'
+          gh release download "$RELEASE_TAG" --dir dist --pattern 'shadowtun-windows-x64.zip' --pattern 'shadowtun-*.tar.gz'
       - name: Fetch pinned dependency license
         run: python3 scripts/fetch-official-source.py
       - name: Verify archive contents and native executable architectures
@@ -212,10 +212,10 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for name in silvroute-windows-x64.zip silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz; do
+          for name in shadowtun-windows-x64.zip shadowtun-linux-x64.tar.gz shadowtun-linux-arm64.tar.gz shadowtun-macos-arm64.tar.gz; do
             test -s "$name"
           done
-          sha256sum silvroute-windows-x64.zip silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz > SHA256SUMS.txt
+          sha256sum shadowtun-windows-x64.zip shadowtun-linux-x64.tar.gz shadowtun-linux-arm64.tar.gz shadowtun-macos-arm64.tar.gz > SHA256SUMS.txt
       - name: Complete verified draft release (never publish automatically)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -225,7 +225,7 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$RELEASE_TAG" dist/SHA256SUMS.txt
-          expected=$(printf '%s\n' silvroute-windows-x64.zip silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz SHA256SUMS.txt | sort)
+          expected=$(printf '%s\n' shadowtun-windows-x64.zip shadowtun-linux-x64.tar.gz shadowtun-linux-arm64.tar.gz shadowtun-macos-arm64.tar.gz SHA256SUMS.txt | sort)
           actual=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)
           test "$expected" = "$actual"
           gh release edit "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes "All automated packaging and controlled release gates passed. Review binaries and licenses before publishing. See SHA256SUMS.txt."

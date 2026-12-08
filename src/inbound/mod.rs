@@ -1,4 +1,4 @@
-//! Silvroute-owned loopback protocol frontend. Binding happens before worker readiness;
+//! shadowTUN-owned loopback protocol frontend. Binding happens before worker readiness;
 //! the original accepted socket is handed directly to the routed outbound core.
 
 mod http;
@@ -32,7 +32,7 @@ pub(crate) async fn bind(
     let socks = match config.protocol {
         ProtocolType::Socks => true,
         ProtocolType::Http => false,
-        _ => return Err(io::Error::other("Unsupported Silvroute inbound protocol")),
+        _ => return Err(io::Error::other("Unsupported shadowTUN inbound protocol")),
     };
     let udp = socks && config.mode.enable_udp();
     let listener = TcpListener::bind_with_opts(&addr, outbound.context.accept_opts()).await?;

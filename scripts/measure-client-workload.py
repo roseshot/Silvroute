@@ -28,9 +28,9 @@ def run(executable, output):
     password = fixture_secret()
     sampler = Path(__file__).resolve().with_name("measure-memory.ps1")
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="silvroute-workload-") as directory:
+    with tempfile.TemporaryDirectory(prefix="shadowtun-workload-") as directory:
         folder = Path(directory)
-        binary = folder / "silvroute.exe"
+        binary = folder / "shadowtun.exe"
         shutil.copyfile(executable, binary)
         with EchoServer(("127.0.0.1", 0), Echo) as echo:
             echo_thread = threading.Thread(target=echo.serve_forever, daemon=True)

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-PAYLOAD = b"Silvroute-memory-fixture" * 256
+PAYLOAD = b"shadowTUN-memory-fixture" * 256
 
 
 def fixture_secret(method="aes-256-gcm"):

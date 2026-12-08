@@ -9,9 +9,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path $Executable).Path
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
-$folder = Join-Path ([System.IO.Path]::GetTempPath()) ("silvroute-baseline-" + [guid]::NewGuid())
+$folder = Join-Path ([System.IO.Path]::GetTempPath()) ("shadowtun-baseline-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $folder, $OutputDirectory -Force | Out-Null
-$binary = Join-Path $folder 'silvroute.exe'
+$binary = Join-Path $folder 'shadowtun.exe'
 Copy-Item $Executable $binary
 
 function Invoke-Sample([string]$Phase, [switch]$StartCore, [int[]]$Ports = @()) {

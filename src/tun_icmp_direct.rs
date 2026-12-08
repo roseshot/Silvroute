@@ -507,7 +507,7 @@ mod tests {
             ident: 0x1234,
             sequence: 7,
             hop_limit: 64,
-            data: b"silvroute-icmp-fixture".to_vec(),
+            data: b"shadowtun-icmp-fixture".to_vec(),
         }
     }
 
@@ -532,7 +532,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires administrator/root and an explicit loopback interface name"]
     async fn privileged_raw_echo_uses_bound_kernel_socket() {
-        let interface = std::env::var("SILVROUTE_ICMP_TEST_INTERFACE").unwrap();
+        let interface = std::env::var("SHADOWTUN_ICMP_TEST_INTERFACE").unwrap();
         for destination in ["127.0.0.1", "::1"] {
             let request = request(destination.parse().unwrap());
             time::timeout(DEADLINE, probe(&interface, &request))
