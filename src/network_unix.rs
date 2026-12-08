@@ -1,84 +1,40 @@
 //! Unix operational interface snapshot. Exclude the owned TUN by index.
 //! Do not hash volatile address lifetimes or kernel route counters.
 use super::unordered_hash;
+use nix::{
+    ifaddrs::getifaddrs,
+    net::if_::{InterfaceFlags, if_nametoindex},
+    sys::socket::SockaddrStorage,
+};
 use std::{
     collections::hash_map::DefaultHasher,
-    ffi::CStr,
     hash::{Hash, Hasher},
-    ptr::null_mut,
 };
 
-struct Interfaces(*mut libc::ifaddrs);
-
-impl Drop for Interfaces {
-    fn drop(&mut self) {
-        // SAFETY: this is the list returned by a successful getifaddrs call.
-        unsafe { libc::freeifaddrs(self.0) };
-    }
-}
-
 pub(crate) fn snapshot_excluding(excluded: Option<u64>) -> Option<u64> {
-    let mut head = null_mut();
-    // SAFETY: head is a writable pointer; ownership transfers on success.
-    if unsafe { libc::getifaddrs(&mut head) } != 0 {
-        return None;
-    }
-    let interfaces = Interfaces(head);
-    let mut next = interfaces.0;
+    let interfaces = getifaddrs().ok()?;
     let mut entries = Vec::new();
-    // SAFETY: all list entries and address/name buffers remain live until
-    // Interfaces drops. Check address family before reading a sockaddr.
-    unsafe {
-        while let Some(entry) = next.as_ref() {
-            next = entry.ifa_next;
-            if entry.ifa_flags & libc::IFF_UP as u32 == 0
-                || entry.ifa_flags & libc::IFF_RUNNING as u32 == 0
-                || entry.ifa_flags & libc::IFF_LOOPBACK as u32 != 0
-                || entry.ifa_addr.is_null()
-                || entry.ifa_name.is_null()
-            {
-                continue;
-            }
-            let index = libc::if_nametoindex(entry.ifa_name);
-            if index == 0 || excluded == Some(u64::from(index)) {
-                continue;
-            }
-            let mut hash = DefaultHasher::new();
-            index.hash(&mut hash);
-            CStr::from_ptr(entry.ifa_name).to_bytes().hash(&mut hash);
-            match i32::from((*entry.ifa_addr).sa_family) {
-                libc::AF_INET => {
-                    libc::AF_INET.hash(&mut hash);
-                    (*entry.ifa_addr.cast::<libc::sockaddr_in>())
-                        .sin_addr
-                        .s_addr
-                        .hash(&mut hash);
-                    if !entry.ifa_netmask.is_null()
-                        && i32::from((*entry.ifa_netmask).sa_family) == libc::AF_INET
-                    {
-                        (*entry.ifa_netmask.cast::<libc::sockaddr_in>())
-                            .sin_addr
-                            .s_addr
-                            .hash(&mut hash);
-                    }
-                }
-                libc::AF_INET6 => {
-                    libc::AF_INET6.hash(&mut hash);
-                    (*entry.ifa_addr.cast::<libc::sockaddr_in6>())
-                        .sin6_addr
-                        .s6_addr
-                        .hash(&mut hash);
-                    if !entry.ifa_netmask.is_null()
-                        && i32::from((*entry.ifa_netmask).sa_family) == libc::AF_INET6
-                    {
-                        (*entry.ifa_netmask.cast::<libc::sockaddr_in6>())
-                            .sin6_addr
-                            .s6_addr
-                            .hash(&mut hash);
-                    }
-                }
-                _ => continue,
-            }
+    for entry in interfaces {
+        if !entry
+            .flags
+            .contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING)
+            || entry.flags.contains(InterfaceFlags::IFF_LOOPBACK)
+        {
+            continue;
+        }
+        let Some(address) = entry.address.as_ref() else {
+            continue;
+        };
+        let Ok(index) = if_nametoindex(entry.interface_name.as_str()) else {
+            continue;
+        };
+        if index == 0 || excluded == Some(u64::from(index)) {
+            continue;
+        }
+        let mut hash = DefaultHasher::new();
+        index.hash(&mut hash);
+        entry.interface_name.as_bytes().hash(&mut hash);
+        if hash_address(address, entry.netmask.as_ref(), &mut hash) {
             entries.push(hash.finish());
         }
     }
@@ -90,6 +46,31 @@ pub(crate) fn snapshot_excluding(excluded: Option<u64>) -> Option<u64> {
     Some(unordered_hash(entries))
 }
 
+// Nix owns the interface records and handles platform-specific sockaddr
+// lengths, including shortened macOS netmasks. Only hash matching IP families.
+fn hash_address(
+    address: &SockaddrStorage,
+    netmask: Option<&SockaddrStorage>,
+    hash: &mut DefaultHasher,
+) -> bool {
+    if let Some(address) = address.as_sockaddr_in() {
+        libc::AF_INET.hash(hash);
+        u32::from_ne_bytes(address.ip().octets()).hash(hash);
+        if let Some(mask) = netmask.and_then(SockaddrStorage::as_sockaddr_in) {
+            u32::from_ne_bytes(mask.ip().octets()).hash(hash);
+        }
+    } else if let Some(address) = address.as_sockaddr_in6() {
+        libc::AF_INET6.hash(hash);
+        address.ip().octets().hash(hash);
+        if let Some(mask) = netmask.and_then(SockaddrStorage::as_sockaddr_in6) {
+            mask.ip().octets().hash(hash);
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
 #[cfg(target_os = "linux")]
 fn default_routes(excluded: Option<u64>) -> Vec<u64> {
     let mut entries = Vec::new();
@@ -99,11 +80,9 @@ fn default_routes(excluded: Option<u64>) -> Vec<u64> {
         };
         for line in contents.lines() {
             if let Some((name, value)) = route_identity(line, ipv6) {
-                let Ok(name_c) = std::ffi::CString::new(name) else {
+                let Ok(index) = if_nametoindex(name) else {
                     continue;
                 };
-                // SAFETY: name_c is a valid NUL-terminated interface name.
-                let index = unsafe { libc::if_nametoindex(name_c.as_ptr()) };
                 if index != 0 && excluded != Some(u64::from(index)) && name != "lo" {
                     entries.push(value);
                 }
@@ -148,6 +127,25 @@ mod tests {
     fn snapshot_is_local_only_and_can_exclude_an_interface() {
         let _ = snapshot_excluding(None);
         let _ = snapshot_excluding(Some(u64::MAX));
+    }
+
+    #[test]
+    fn address_hash_uses_only_matching_family_netmasks() {
+        use std::net::{SocketAddrV4, SocketAddrV6};
+
+        let v4 = SockaddrStorage::from("192.0.2.1:0".parse::<SocketAddrV4>().unwrap());
+        let mask4 = SockaddrStorage::from("255.255.255.0:0".parse::<SocketAddrV4>().unwrap());
+        let v6 = SockaddrStorage::from("[2001:db8::1]:0".parse::<SocketAddrV6>().unwrap());
+        let mask6 = SockaddrStorage::from("[ffff:ffff:ffff:ffff::]:0".parse::<SocketAddrV6>().unwrap());
+        let fingerprint = |address: &SockaddrStorage, mask: Option<&SockaddrStorage>| {
+            let mut hash = DefaultHasher::new();
+            assert!(hash_address(address, mask, &mut hash));
+            hash.finish()
+        };
+        assert_eq!(fingerprint(&v4, None), fingerprint(&v4, Some(&mask6)));
+        assert_eq!(fingerprint(&v6, None), fingerprint(&v6, Some(&mask4)));
+        assert_ne!(fingerprint(&v4, None), fingerprint(&v4, Some(&mask4)));
+        assert_ne!(fingerprint(&v6, None), fingerprint(&v6, Some(&mask6)));
     }
 
     #[cfg(target_os = "linux")]

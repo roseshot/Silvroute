@@ -41,6 +41,7 @@ tun = { version = "=0.8.14", features = ["async", "verify_binary_signature"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+nix = { version = "0.31", features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 iced = { version = "=0.14.0", default-features = false, features = ["x11"] }
