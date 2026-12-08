@@ -7,11 +7,11 @@ mod dns;
 mod dns_engine;
 mod downloads;
 mod generation;
-mod intelligence;
 mod geoip;
 mod inbound;
 #[cfg(windows)]
 mod instance;
+mod intelligence;
 #[cfg(target_os = "linux")]
 mod kill_switch;
 #[cfg(windows)]

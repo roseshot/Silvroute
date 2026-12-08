@@ -74,7 +74,10 @@ impl ProxyList {
                 return Err("External plugins require non-TUN mode; physical egress and Kill Switch cannot be guaranteed.".into());
             }
             let server = &mut config.server[0].config;
-            if !matches!(server.addr(), shadowsocks::config::ServerAddr::SocketAddr(_)) {
+            if !matches!(
+                server.addr(),
+                shadowsocks::config::ServerAddr::SocketAddr(_)
+            ) {
                 return Err("External plugins currently require a numeric server address.".into());
             }
             server.set_plugin(plugin.runtime_config()?);

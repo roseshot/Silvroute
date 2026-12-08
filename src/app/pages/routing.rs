@@ -28,7 +28,11 @@ impl App {
             )
             .into()
         } else {
-            text(format!("GeoIP database: {}", self.proxies.routing.geoip_database)).into()
+            text(format!(
+                "GeoIP database: {}",
+                self.proxies.routing.geoip_database
+            ))
+            .into()
         };
         let routing_controls = column![
             text("Routing policy").size(22),

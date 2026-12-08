@@ -240,7 +240,9 @@ impl Profile {
         if let Some(plugin) = &self.plugin {
             plugin.validate()?;
             if plugin.mode != PluginTransport::TcpOnly {
-                return Err("SIP002 cannot export UDP plugin mode without losing configuration.".into());
+                return Err(
+                    "SIP002 cannot export UDP plugin mode without losing configuration.".into(),
+                );
             }
             server.set_plugin(plugin.upstream(plugin.name.clone()));
         }

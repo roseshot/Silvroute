@@ -96,8 +96,9 @@ impl Membership {
     fn open(root: &Path, database: Database) -> Result<Self, String> {
         let dat = if database.uses_dat() {
             let directory = crate::resources::active(root)?;
-            let file = File::open(directory.join("geoip-only-cn-private.dat"))
-                .map_err(|_| "Missing geoip-only-cn-private.dat. Update routing databases first.")?;
+            let file = File::open(directory.join("geoip-only-cn-private.dat")).map_err(
+                |_| "Missing geoip-only-cn-private.dat. Update routing databases first.",
+            )?;
             Some(China::decode(BufReader::new(file))?)
         } else {
             None
@@ -244,7 +245,7 @@ struct Policy {
 
 impl AdaptiveRouter for Policy {
     fn adaptive_enabled(&self) -> bool {
-        self.inner.is_some()
+        self.intelligence.is_none() && self.inner.is_some()
     }
 
     fn observes_tunnel(&self, address: &Address) -> bool {
@@ -278,15 +279,37 @@ impl AdaptiveRouter for Policy {
     }
 
     fn corporate_domain_direct(&self, host: &str) -> bool {
-        self.intelligence.as_ref().is_some_and(|intel| intel.domain_direct(host))
-    }
-
-    fn corporate_domain_seed(&self, host: &str) -> bool {
-        self.intelligence.as_ref().is_some_and(|intel| intel.domain_seed(host))
+        self.intelligence
+            .as_ref()
+            .is_some_and(|intel| intel.domain_direct(host))
     }
 
     fn corporate_ip_direct(&self, ip: IpAddr) -> bool {
-        self.intelligence.as_ref().is_some_and(|intel| intel.ip_matches(ip))
+        self.intelligence
+            .as_ref()
+            .is_some_and(|intel| intel.ip_matches(ip))
+    }
+
+    fn corporate_alias_direct(&self, aliases: &[String]) -> bool {
+        self.intelligence
+            .as_ref()
+            .is_some_and(|intel| intel.verified_alias(aliases))
+    }
+
+    fn corporate_independent_direct(&self, host: &str) -> bool {
+        self.intelligence
+            .as_ref()
+            .is_some_and(|intel| intel.domain_independent_direct(host))
+    }
+
+    fn corporate_probe_score(&self, host: &str) -> Option<f32> {
+        self.intelligence.as_ref()?.probe_score(host)
+    }
+
+    fn observe_corporate_ns(&self, host: &str, nameservers: &[String]) {
+        if let Some(intel) = &self.intelligence {
+            intel.observe_ns(host, nameservers);
+        }
     }
 
     fn observe_corporate_dns(&self, host: &str, aliases: &[String], ips: &[IpAddr]) {

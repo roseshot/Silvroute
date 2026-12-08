@@ -179,13 +179,42 @@ impl Engine {
             0,
         ))
         .unwrap_or_else(|| {
-            if self.router.as_ref().is_some_and(|router| router.corporate_domain_direct(host)) {
+            if self
+                .router
+                .as_ref()
+                .is_some_and(|router| router.corporate_domain_direct(host))
+            {
                 false
             } else {
                 !self.default_decision().is_direct()
             }
         })
     }
+    pub(crate) fn corporate_alias_direct(&self, aliases: &[String]) -> bool {
+        self.router
+            .as_ref()
+            .is_some_and(|router| router.corporate_alias_direct(aliases))
+    }
+
+    pub(crate) fn corporate_probe_score(&self, host: &str) -> Option<f32> {
+        if self
+            .explicit_proxy_rule(&Address::DomainNameAddress(
+                host.trim_end_matches('.').to_ascii_lowercase(),
+                0,
+            ))
+            .is_some()
+        {
+            return None;
+        }
+        self.router.as_ref()?.corporate_probe_score(host)
+    }
+
+    pub(crate) fn observe_corporate_ns(&self, host: &str, nameservers: &[String]) {
+        if let Some(router) = &self.router {
+            router.observe_corporate_ns(host, nameservers);
+        }
+    }
+
     pub(crate) async fn record_dns(&self, query: &Query, response: &Message, proxy: bool) {
         let Some(chain) = candidates::answer_chain(response, query, response.metadata.id) else {
             return;
@@ -195,9 +224,17 @@ impl Engine {
         if let Some(router) = &self.router
             && router.corporate_enabled()
             && !alias_proxy
-            && self.explicit_proxy_rule(&Address::DomainNameAddress(query.name().to_ascii(), 0)).is_none()
+            && self
+                .explicit_proxy_rule(&Address::DomainNameAddress(
+                    query.name().to_ascii().trim_end_matches('.').to_ascii_lowercase(),
+                    0,
+                ))
+                .is_none()
             && !chain.addresses.is_empty()
-            && chain.addresses.iter().all(|(ip, ttl)| *ttl != 0 && candidates::public_candidate(*ip))
+            && chain
+                .addresses
+                .iter()
+                .all(|(ip, ttl)| *ttl != 0 && candidates::public_candidate(*ip))
         {
             let aliases: Vec<_> = chain.aliases.iter().map(|name| name.to_ascii()).collect();
             let ips: Vec<_> = chain.addresses.iter().map(|(ip, _)| *ip).collect();
@@ -265,13 +302,17 @@ impl Engine {
                             || self.router.as_ref().is_some_and(|router| {
                                 router.explicit_direct_ip_bypassed(candidate.ip())
                             }))
-                            && (!corporate || self.router.as_ref().is_some_and(|router| {
-                                let seed = match target {
-                                    Address::DomainNameAddress(host, _) => router.corporate_domain_seed(host),
-                                    _ => false,
-                                };
-                                seed || router.corporate_ip_direct(candidate.ip())
-                            }))
+                            && (!corporate
+                                || self.router.as_ref().is_some_and(|router| {
+                                    let seed = match target {
+                                        Address::DomainNameAddress(host, _) => {
+                                            router.corporate_independent_direct(host)
+                                        }
+                                        _ => false,
+                                    };
+                                    seed || router.corporate_ip_direct(candidate.ip())
+                                        || resolved.corporate_alias_ips.contains(&candidate.ip())
+                                }))
                     })
                     .collect()
             };
@@ -321,6 +362,75 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(rules.as_bytes()).unwrap();
         Arc::new(AccessControl::load_from_file(file.path()).unwrap())
+    }
+
+    struct CorporateFixture(crate::intelligence::Intelligence);
+
+    impl AdaptiveRouter for CorporateFixture {
+        fn adaptive_enabled(&self) -> bool {
+            false
+        }
+
+        fn bypass(&self, _: &Address) -> Option<bool> {
+            panic!("verified corporate routing must bypass transport ML")
+        }
+
+        fn corporate_enabled(&self) -> bool {
+            true
+        }
+
+        fn corporate_domain_direct(&self, host: &str) -> bool {
+            self.0.domain_direct(host)
+        }
+
+        fn corporate_ip_direct(&self, ip: IpAddr) -> bool {
+            self.0.ip_matches(ip)
+        }
+
+        fn observe_corporate_dns(&self, host: &str, aliases: &[String], ips: &[IpAddr]) {
+            self.0.observe(host, aliases, ips);
+        }
+    }
+
+    #[tokio::test]
+    async fn first_proxy_dns_learns_next_query_without_rewriting_provenance() {
+        use hickory_resolver::proto::rr::{DNSClass, Name, RData, Record, rdata::A};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("corporate-intelligence.json"),
+            r#"{"prefixes":["8.8.8.0/24"]}"#,
+        )
+        .unwrap();
+        let intel = crate::intelligence::Intelligence::open(dir.path())
+            .unwrap()
+            .unwrap();
+        let engine = Engine::new(
+            None,
+            Some(Arc::new(CorporateFixture(intel))),
+            DnsEcs::default(),
+            false,
+        );
+        let name = Name::from_ascii("api.example.").unwrap();
+        let mut query = Query::new();
+        query.set_name(name.clone());
+        query.set_query_class(DNSClass::IN);
+        query.set_query_type(RecordType::A);
+        let mut response = Message::response(42, hickory_resolver::proto::op::OpCode::Query);
+        response.add_query(query.clone());
+        response.add_answer(Record::from_rdata(
+            name,
+            60,
+            RData::A(A::new(8, 8, 8, 42)),
+        ));
+        assert!(engine.dns_proxy("api.example."));
+        engine.record_dns(&query, &response, true).await;
+        assert!(!engine.dns_proxy("api.example."));
+        let target = Address::SocketAddress("8.8.8.42:443".parse().unwrap());
+        assert_eq!(
+            engine.decide(&target, true).await.reason,
+            DecisionReason::DnsHistory
+        );
     }
 
     #[tokio::test]

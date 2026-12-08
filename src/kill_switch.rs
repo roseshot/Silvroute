@@ -21,7 +21,9 @@ fn check_legacy_guard() -> io::Result<()> {
         .args(["--kill-after=1s", "3s", nft_path(), "-j", "list", "tables"])
         .output()?;
     if !output.status.success() {
-        return Err(io::Error::other("Unable to inspect existing nftables tables"));
+        return Err(io::Error::other(
+            "Unable to inspect existing nftables tables",
+        ));
     }
     let document: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;

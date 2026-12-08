@@ -266,10 +266,9 @@ fn recover_record(key: &RegKey) -> Result<(), String> {
 fn recover_locked() -> Result<(), String> {
     // Read an old journal only if it exists. Restore only settings it owns,
     // under both mutexes; never copy the old journal into the new namespace.
-    match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-        r"Software\Silvroute\SystemProxy",
-        KEY_READ | KEY_WRITE,
-    ) {
+    match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(r"Software\Silvroute\SystemProxy", KEY_READ | KEY_WRITE)
+    {
         Ok(legacy) => recover_record(&legacy)?,
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(_) => return Err("Unable to inspect the previous proxy recovery record.".into()),

@@ -31,13 +31,14 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_millis(1200);
 const RETRY_SUPPRESSION: Duration = Duration::from_secs(3);
 
 type CacheKey = (String, SocketAddr, bool);
-// Only a bounded decision bit is cached, not the alias names. ACL is immutable
-// within the shadowTUN service generation.
-type Answer = Result<(Vec<IpAddr>, bool), DnsFailure>;
+// Cache only candidate addresses and bounded alias decisions, not alias names.
+// The verified seed set and ACL are immutable within the service generation.
+type Answer = Result<(Vec<IpAddr>, bool, Vec<IpAddr>), DnsFailure>;
 
 pub(crate) struct ResolvedCandidates {
     pub(crate) addresses: Vec<SocketAddr>,
     pub(crate) proxy_alias: bool,
+    pub(crate) corporate_alias_ips: Vec<IpAddr>,
 }
 
 pub(crate) struct AnswerChain {
@@ -134,7 +135,7 @@ impl CandidateCache {
         // not fail solely because another caller owns the slot.
         let mut entry = slot.lock().await;
         let now = Instant::now();
-        let (answer, proxy_alias) =
+        let (answer, proxy_alias, corporate_alias_ips) =
             if let Some(cached) = entry.as_ref().filter(|cached| cached.expires > now) {
                 context.observe_candidate_cache(if cached.answer.is_ok() {
                     crate::route_policy::CandidateCacheEvent::PositiveHit
@@ -177,8 +178,13 @@ impl CandidateCache {
                         ttl.min(u64::from(chain.alias_ttl))
                     });
                 let mut addresses = Vec::new();
-                // Keep every eligible distinct address in the DNS response.
+                let mut corporate_alias_ips = Vec::new();
+                // Keep alias evidence attached to its own address family.
                 for family in [a, aaaa].into_iter().filter_map(Result::ok) {
+                    let corporate_alias = !family.aliases.is_empty()
+                        && context.corporate_alias_direct(
+                            &family.aliases.iter().map(Name::to_ascii).collect::<Vec<_>>(),
+                        );
                     for (ip, record_ttl) in family.addresses {
                         let eligible = if allow_local && !proxy_alias {
                             ordinary_candidate(ip)
@@ -189,6 +195,9 @@ impl CandidateCache {
                             continue;
                         }
                         ttl = ttl.min(u64::from(record_ttl));
+                        if corporate_alias && !corporate_alias_ips.contains(&ip) {
+                            corporate_alias_ips.push(ip);
+                        }
                         if seen.insert(ip) {
                             addresses.push(ip);
                         }
@@ -201,7 +210,7 @@ impl CandidateCache {
                         failure
                     })
                 } else {
-                    Ok((addresses, proxy_alias))
+                    Ok((addresses, proxy_alias, corporate_alias_ips))
                 };
                 // Short retry suppression, not an authoritative NXDOMAIN cache.
                 let lifetime = if answer.is_ok() {
@@ -226,6 +235,7 @@ impl CandidateCache {
         Ok(ResolvedCandidates {
             addresses: candidates,
             proxy_alias,
+            corporate_alias_ips,
         })
     }
 }
@@ -515,7 +525,7 @@ mod candidate_tests {
         assert!(Arc::ptr_eq(&first, &second));
         let mut guard = first.lock().await;
         *guard = Some(Entry {
-            answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
+            answer: Ok((vec!["1.1.1.1".parse().unwrap()], false, Vec::new())),
             expires: Instant::now() + Duration::from_secs(60),
         });
         assert!(second.try_lock().is_err());
@@ -538,7 +548,7 @@ mod candidate_tests {
             let key = (format!("n{index}.invalid."), resolver, false);
             let slot = cache.slot(key.clone()).unwrap();
             *slot.lock().await = Some(Entry {
-                answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
+                answer: Ok((vec!["1.1.1.1".parse().unwrap()], false, Vec::new())),
                 expires: Instant::now() + Duration::from_secs(60),
             });
             assert!(Arc::ptr_eq(&slot, &cache.slot(key).unwrap()));
@@ -579,7 +589,7 @@ mod candidate_tests {
             // operation owns the slot. No network query is needed here.
             tokio::time::sleep(LOOKUP_TIMEOUT + Duration::from_millis(300)).await;
             *guard = Some(Entry {
-                answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
+                answer: Ok((vec!["1.1.1.1".parse().unwrap()], false, Vec::new())),
                 expires: Instant::now() + Duration::from_secs(60),
             });
         };

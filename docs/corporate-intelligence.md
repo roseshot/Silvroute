@@ -1,67 +1,128 @@
-# Corporate infrastructure attribution (initial implementation)
+# Corporate infrastructure attribution
 
-This optional local feature treats an operator-reviewed corporate domain, hosting
-prefix or exclusive CDN alias as CN-linked irrespective of physical location.
-The classifier is intentionally separate from transport-success learning.
+An optional local policy treats reviewed corporate operators, hosting prefixes,
+exclusive CDN aliases and authoritative DNS providers as CN-linked irrespective
+of physical location. Corporate control is transitive. This is separate from
+the TCP transport learner and does not infer government ownership.
 
 ## Enable
 
 With routing enabled and the default route set to Proxy, install
 `resources/corporate-intelligence.json` next to the executable, then reconnect.
-Its presence opts in to Direct for verified matches (explicit GeoSite rules and
-existing DNS provenance take precedence). Without the file, existing behavior
-is unchanged.
+Its presence explicitly opts in to Direct for verified matches; explicit
+GeoSite rules and existing proxy provenance take precedence. Without the file,
+the previous routing behavior is unchanged. The TCP learner is not used in
+corporate mode.
 
 ```json
 {
   "domains": [],
   "cnames": [],
+  "nameservers": [],
   "prefixes": [],
-  "asn_prefixes": {}
+  "asn_prefixes": {},
+  "active_dns": true
 }
 ```
 
-Populate domain and exclusive CDN suffixes only from independently verified
-corporate or infrastructure evidence. Prefixes are canonical IPv4/IPv6 CIDRs.
-`asn_prefixes` maps an ASN (decimal string) to **reviewed, eligible prefixes**
-rather than automatically trusting all its announcements; the runtime compiles
-these into local ranges. Do not include unrelated tenants, transit-only routes,
-or broad shared networks unless the actual hosting relationship meets policy.
-No production attribution data is bundled. The seed file is an explicit
-trusted local policy input, not a downloaded or ML-generated list.
+Populate only from independently reviewed evidence. Prefixes are canonical
+IPv4/IPv6 CIDRs. `asn_prefixes` maps an ASN to reviewed eligible prefixes;
+never automatically trust all its announcements or transit routes. A
+nameserver suffix must identify an actual provider, not a public suffix or
+a generic shared naming service. All seeds are trusted local policy inputs.
 
-## DNS and cache lifecycle
+## Runtime pipeline
 
-Unknown names use Proxy DNS. A correlated, reachable A/AAAA answer with a
-verified exclusive alias or all verified addresses can authorize Direct DNS
-on the next query. The initial answer retains its original provenance.
-A mixed response records positive attribution but does not authorize Direct
-by prefix alone. A direct named connection must use public candidates and
-either a verified domain seed or a verified candidate prefix; an alias-only
-observation cannot authorize unrelated shared numeric IPs. Existing proxy
-provenance still wins for numeric flows, including the initial connection.
-No extra DNS source is queried for comparison.
+1. Explicit ACL first. Known corporate domain/prefix/alias matches bypass ML
+   and investigation. An unknown name uses Proxy DNS.
+2. Inspect correlated, reachable A/AAAA/CNAME answers. Record only public
+   nonzero-TTL candidates; a proxy alias prevents promotion. All eligible
+   addresses matching verified prefixes or an exclusive alias can authorize
+   the next DNS query. A mixed response cannot authorize by prefix alone.
+3. If enabled, queue unknown names for active NS discovery only. The bounded
+   single worker deduplicates 64 pending names and spaces queries by at least
+   two seconds. It queries NS via the existing Proxy DNS transport, optionally
+   using a covering SOA on a NODATA answer to find the containing zone. No
+   Direct comparison or extra queries for already verified resources.
+4. An optional eight-feature logistic model ranks pending investigations.
+   It never grants Direct, creates verified seeds or treats unknowns as
+   negative ground truth. Without a trained model queue scores are neutral.
+5. Verified NS evidence grants the next DNS query Direct. NS evidence has
+   independent freshness, so an ordinary A/AAAA refresh cannot extend it.
+   A direct named connection still requires public candidates, independently
+   verified domain/NS evidence, a current verified alias for that address
+   family, or a verified candidate prefix. Proxy alias and numeric provenance
+   constraints remain intact. Initial answers retain their original source.
 
-Classification observations are appended to `resources/corporate-attribution.jsonl`
-only when evidence changes or a stale observation is refreshed. At 30 days the
-observation becomes stale, not deleted. Stale dynamic observations cannot alone
-authorize Direct; the next normal Proxy DNS answer revalidates them. Permanent
-domain and prefix seeds are versioned by local file replacement, not the 30-day
-clock. Removing an alias or prefix from the seed file invalidates dependent
-learned authorizations on reconnect. No raw per-query log is produced; the
-journal still contains sensitive domain and infrastructure history. Protect it,
-use a single writer, and remove it only by explicit operator choice.
+## Persistent knowledge
 
-The initial implementation uses synchronous durable journal appends on changes;
-large deployments need a bounded persistence worker and recovery/compaction
-design that preserves audit history. It does not crawl corporate registries,
-query external RDAP/NS databases, discover new ASNs automatically or infer
-corporate ownership from ML. These require validated data, a privacy-preserving
-worker and calibration before they may influence routing. Unknowns remain Proxy
-in this opt-in mode; transport feedback is not corporate evidence.
+Observations append to `resources/corporate-attribution.jsonl` only when
+evidence changes, a stale record refreshes or a completed investigation adds
+evidence. At 30 days evidence becomes stale, not deleted. Unknown results
+(including unresolved NS attempts) are cached for 30 days. A stale dynamic
+authorization cannot by itself authorize Direct: ordinary Proxy DNS can
+revalidate prefix/CNAME matches and a new NS investigation can refresh NS
+evidence. Permanent seed matches remain independent of the freshness clock.
+Removing seed evidence revokes dependent authorization on reconnect.
+Historical events remain. No raw per-query stream is saved.
 
-## Tests
+The journal contains sensitive domain and infrastructure history, is created
+with restrictive Unix permissions, and must be protected and used by a single
+writer. Current durable appends are synchronous; large deployments need a
+bounded persistence worker and audited recovery/compaction. A corrupt
+journal fails startup rather than silently discarding history.
 
-`cargo test intelligence::tests` covers prefix matching, suffix boundaries,
-30-day staleness, persistent restart, refresh, mixed answers and revoked seeds.
-These are unit fixtures, not real Tencent/WeChat measurements.
+## Offline corporate graph and model
+
+`python3 scripts/build-corporate-intelligence.py reviewed.json corporate-intelligence.json`
+
+Input format (fictional fixture, not a production seed list):
+
+```json
+{
+  "entities": [
+    {"id":"parent","jurisdiction":"CN","source":"registry document"},
+    {"id":"subsidiary","jurisdiction":"SG","source":"registry document"}
+  ],
+  "control": [
+    {"parent":"parent","child":"subsidiary","source":"control disclosure"}
+  ],
+  "resources": [
+    {"entity":"subsidiary","kind":"domains","value":"service.example","source":"operator disclosure"},
+    {"entity":"subsidiary","kind":"asn_prefixes","asn":64512,"value":"192.0.2.0/24","source":"reviewed hosting allocation"}
+  ],
+  "active_dns": true
+}
+```
+
+The builder traverses verified control edges, including overseas subsidiaries,
+and emits deterministic domain, hosting, CDN and NS seeds. It accepts optional
+`training` rows with `domain`, `aliases`, `ips`, binary reviewed `label`,
+`group` (organization) and `source`. The eight features are normalized
+length, label count, digit ratio, .cn suffix, alias count, IP count, IPv6
+fraction and .cn alias presence. Groups are weighted equally. The builder
+requires both classes and at least four groups, but a separate organization-
+held-out evaluation and calibration are required before any broader use.
+The output is created exclusively (no silent policy overwrite).
+
+For explicit public research targets, run
+
+`python3 scripts/collect-corporate-rdap.py review.jsonl AS132203 example.com`
+
+The collector uses HTTPS IANA RDAP bootstrap registries (RFC 9224), limits
+requests, retains source URLs and never writes trusted seeds. Review the output
+before constructing the corporate graph. Do not feed it private user DNS logs.
+
+Registry/RDAP/ASN ingestion must be reviewed offline; an IP allocation or
+an ASN origin alone does not establish every tenant's legal operator. No
+global production registry corpus or calibrated weights are bundled. The
+runtime makes no RDAP/HTTP requests and cannot see a hidden origin. Its
+active capability is DNS NS discovery; future sources need independent
+verification and an explicitly authorized privacy-preserving transport.
+
+## Validation
+
+`cargo test intelligence::tests` exercises prefix matching, cache freshness,
+restart, stale refresh, mixed candidates, NS evidence and seed revocation.
+`python3 scripts/test_corporate_intelligence.py` exercises control traversal
+and the training feature pipeline. Test fixtures are not production attribution.

@@ -6,13 +6,19 @@ use super::{
 use crate::{inbound::ListenerRun, outbound::Outbound};
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode, Query, ResponseCode},
-    rr::{DNSClass, RecordType},
+    rr::{DNSClass, Name, RData, RecordType},
 };
 use shadowsocks::{config::ServerAddr, relay::Address};
 use shadowsocks_service::local::net::{
     AutoProxyClientStream, UdpAssociationManager, UdpInboundWrite,
 };
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    io,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, UdpSocket},
@@ -35,6 +41,8 @@ pub(crate) struct Relay {
     outbound: Arc<Outbound>,
     direct: SocketAddr,
     remote: Address,
+    investigations: mpsc::Sender<(String, f32)>,
+    pending: Mutex<HashSet<String>>,
 }
 #[derive(Clone)]
 struct Reply(mpsc::Sender<(Address, Vec<u8>)>);
@@ -51,11 +59,114 @@ impl Relay {
         direct: SocketAddr,
         remote: SocketAddr,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let (investigations, mut rx) = mpsc::channel::<(String, f32)>(64);
+        let relay = Arc::new(Self {
             outbound,
             direct,
             remote: Address::SocketAddress(remote),
-        })
+            investigations,
+            pending: Mutex::new(HashSet::new()),
+        });
+        let weak = Arc::downgrade(&relay);
+        tokio::spawn(async move {
+            while let Some(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while batch.len() < 64 {
+                    let Ok(next) = rx.try_recv() else {
+                        break;
+                    };
+                    batch.push(next);
+                }
+                batch.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for (host, _) in batch {
+                    let Some(relay) = weak.upgrade() else {
+                        return;
+                    };
+                    if relay.outbound.engine.corporate_probe_score(&host).is_some() {
+                        let result = relay.investigate_ns(&host).await;
+                        // An unresolved investigation is cached as Unknown, never as negative proof.
+                        relay
+                            .outbound
+                            .engine
+                            .observe_corporate_ns(&host, &result.unwrap_or_default());
+                    }
+                    if let Ok(mut pending) = relay.pending.lock() {
+                        pending.remove(&host);
+                    }
+                    drop(relay);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        });
+        relay
+    }
+
+    fn queue_investigation(&self, host: &str) {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let Ok(mut pending) = self.pending.lock() else {
+            return;
+        };
+        if pending.len() >= 64 || pending.contains(&host) {
+            return;
+        }
+        let Some(score) = self.outbound.engine.corporate_probe_score(&host) else {
+            return;
+        };
+        pending.insert(host.clone());
+        if self.investigations.try_send((host.clone(), score)).is_err() {
+            pending.remove(&host);
+        }
+    }
+
+    async fn investigate_ns(&self, host: &str) -> Option<Vec<String>> {
+        let mut name = Name::from_ascii(host).ok()?;
+        name.set_fqdn(true);
+        let mut query = Query::new();
+        query.set_name(name.clone());
+        query.set_query_class(DNSClass::IN);
+        query.set_query_type(RecordType::NS);
+        let first = self.remote_query(&query).await.ok()?;
+        if first.metadata.response_code != ResponseCode::NoError {
+            return None;
+        }
+        let exact = ns_answers(&first, &name);
+        if !exact.is_empty() {
+            return Some(exact);
+        }
+        // NODATA can identify the containing zone via its SOA. Never follow
+        // arbitrary additional records or guess eTLD+1 from label count.
+        if !first.answers.is_empty() {
+            return None;
+        }
+        let fqdn = name.to_ascii().to_ascii_lowercase();
+        let zone = first
+            .authorities
+            .iter()
+            .filter(|record| {
+                if record.dns_class != DNSClass::IN
+                    || record.ttl == 0
+                    || !matches!(&record.data, RData::SOA(_))
+                {
+                    return false;
+                }
+                let owner = record.name.to_ascii().to_ascii_lowercase();
+                owner.trim_end_matches('.').contains('.')
+                    && owner != fqdn
+                    && fqdn
+                        .strip_suffix(&owner)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+            .max_by_key(|record| record.name.to_ascii().len())?
+            .name
+            .clone();
+        query.set_name(zone.clone());
+        // Two seconds between active queries, including the optional second lookup.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let second = self.remote_query(&query).await.ok()?;
+        if second.metadata.response_code != ResponseCode::NoError {
+            return None;
+        }
+        Some(ns_answers(&second, &zone))
     }
 
     fn proxy(&self, query: &Query) -> bool {
@@ -146,6 +257,13 @@ impl Relay {
         match result {
             Ok(mut result) => {
                 self.outbound.engine.record_dns(query, &result, proxy).await;
+                if proxy
+                    && query.query_class() == DNSClass::IN
+                    && matches!(query.query_type(), RecordType::A | RecordType::AAAA)
+                    && result.metadata.response_code == ResponseCode::NoError
+                {
+                    self.queue_investigation(&query.name().to_ascii());
+                }
                 result.metadata.id = request.id;
                 result
             }
@@ -208,6 +326,22 @@ impl Relay {
         }
     }
 }
+fn ns_answers(message: &Message, owner: &Name) -> Vec<String> {
+    message
+        .answers
+        .iter()
+        .filter_map(|record| {
+            if record.dns_class != DNSClass::IN || record.ttl == 0 || record.name != *owner {
+                return None;
+            }
+            match &record.data {
+                RData::NS(ns) => Some(ns.0.to_ascii()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 pub(crate) async fn bind(addr: SocketAddr, relay: Arc<Relay>) -> io::Result<ListenerRun> {
     if !addr.ip().is_loopback() {
         return Err(io::Error::other("DNS listener must be loopback"));

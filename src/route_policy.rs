@@ -108,15 +108,25 @@ pub trait AdaptiveRouter: Send + Sync {
         false
     }
 
-    fn corporate_domain_seed(&self, _host: &str) -> bool {
-        false
-    }
-
     fn corporate_ip_direct(&self, _ip: std::net::IpAddr) -> bool {
         false
     }
 
     fn observe_corporate_dns(&self, _host: &str, _aliases: &[String], _ips: &[std::net::IpAddr]) {}
+
+    fn corporate_alias_direct(&self, _aliases: &[String]) -> bool {
+        false
+    }
+
+    fn corporate_independent_direct(&self, _host: &str) -> bool {
+        false
+    }
+
+    fn corporate_probe_score(&self, _host: &str) -> Option<f32> {
+        None
+    }
+
+    fn observe_corporate_ns(&self, _host: &str, _nameservers: &[String]) {}
 
     /// Observe one selected transport egress, before attempting a connection.
     /// No target identity or application success is implied.
