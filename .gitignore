@@ -33,6 +33,11 @@ resources/*.sha256sum
 resources/current
 resources/set-*/
 
+# Local corporate policy and potentially sensitive attribution history
+resources/corporate-intelligence.json
+resources/corporate-attribution.jsonl
+resources/corporate-attribution.jsonl.*
+
 # Unmodified official source for fixture and release builds
 /official-upstream/
 /dist/

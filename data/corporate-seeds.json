@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "reviewed_at": "2026-12-09",
+  "groups": [
+    {
+      "provider": "Tencent / WeChat",
+      "source": "https://www.tencent.com/policies/",
+      "domains": [
+        "tencent.com",
+        "wechat.com",
+        "qq.com"
+      ]
+    },
+    {
+      "provider": "Tencent Cloud CDN and ECDN",
+      "source": "https://intl.cloud.tencent.com/document/product/228/5979?lang=en",
+      "cnames": [
+        "cdn.dnsv1.com",
+        "ecdn.dnsv1.com"
+      ]
+    },
+    {
+      "provider": "Tencent Cloud DNSPod",
+      "source": "https://cloud.tencent.com/document/product/302/79833",
+      "nameservers": [
+        "dnspod.net"
+      ]
+    },
+    {
+      "provider": "Tencent Cloud published public network ranges",
+      "source": "https://www-sg.tencentcloud.com/zh/document/product/1113/59647",
+      "prefixes": [
+        "152.136.0.0/16",
+        "81.70.0.0/16",
+        "121.4.0.0/16",
+        "106.54.0.0/16",
+        "49.234.0.0/16",
+        "49.235.0.0/16",
+        "175.24.0.0/16",
+        "119.29.0.0/16",
+        "106.52.0.0/16",
+        "106.53.0.0/16",
+        "106.55.0.0/16",
+        "118.89.0.0/16",
+        "81.71.0.0/16",
+        "42.194.0.0/16",
+        "119.45.0.0/16",
+        "129.211.0.0/16",
+        "146.56.0.0/16",
+        "175.25.0.0/16",
+        "119.28.0.0/16",
+        "101.32.0.0/16",
+        "43.134.0.0/16",
+        "170.106.0.0/16",
+        "49.51.0.0/16",
+        "43.130.0.0/16",
+        "170.103.0.0/16",
+        "212.129.0.0/16"
+      ]
+    },
+    {
+      "provider": "Alibaba Cloud DNS",
+      "source": "https://www.alibabacloud.com/help/en/dns/why-does-domain-name-resolution-not-take-effect",
+      "nameservers": [
+        "hichina.com",
+        "alidns.com"
+      ]
+    },
+    {
+      "provider": "Volcano Engine DNS",
+      "source": "https://docs.volcengine.com/docs/TrafficRouteDNSSuite/VolcanoEngineDNSserverdomainnamechangeannouncement?lang=en",
+      "nameservers": [
+        "volcdns.com",
+        "volcengine-dns.com"
+      ]
+    },
+    {
+      "provider": "Volcano Engine CDN",
+      "source": "https://docs.volcengine.com/docs/information-delivery-network/connect-the-site-tothe-information-delivery-network?lang=en",
+      "cnames": [
+        "volcgslb.com"
+      ]
+    }
+  ]
+}

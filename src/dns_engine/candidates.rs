@@ -183,7 +183,11 @@ impl CandidateCache {
                 for family in [a, aaaa].into_iter().filter_map(Result::ok) {
                     let corporate_alias = !family.aliases.is_empty()
                         && context.corporate_alias_direct(
-                            &family.aliases.iter().map(Name::to_ascii).collect::<Vec<_>>(),
+                            &family
+                                .aliases
+                                .iter()
+                                .map(Name::to_ascii)
+                                .collect::<Vec<_>>(),
                         );
                     for (ip, record_ttl) in family.addresses {
                         let eligible = if allow_local && !proxy_alias {

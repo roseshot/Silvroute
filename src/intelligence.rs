@@ -27,6 +27,49 @@ struct Seeds {
     nameservers: Vec<String>,
     active_dns: bool,
     model: Option<Model>,
+    bundled_seeds: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedPack {
+    version: u32,
+    reviewed_at: String,
+    groups: Vec<SeedGroup>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SeedGroup {
+    provider: String,
+    source: String,
+    domains: Vec<String>,
+    cnames: Vec<String>,
+    nameservers: Vec<String>,
+    prefixes: Vec<String>,
+}
+
+impl Seeds {
+    fn include_bundled(&mut self) -> Result<(), String> {
+        if !self.bundled_seeds {
+            return Ok(());
+        }
+        let pack: SeedPack = serde_json::from_str(include_str!("../data/corporate-seeds.json"))
+            .map_err(|_| "Invalid bundled corporate seed pack.")?;
+        if pack.version != 1 || pack.reviewed_at.is_empty() || pack.groups.is_empty() {
+            return Err("Unsupported bundled corporate seed pack.".into());
+        }
+        for group in pack.groups {
+            if group.provider.is_empty() || !group.source.starts_with("https://") {
+                return Err("Missing bundled corporate seed evidence.".into());
+            }
+            self.domains.extend(group.domains);
+            self.cnames.extend(group.cnames);
+            self.nameservers.extend(group.nameservers);
+            self.prefixes.extend(group.prefixes);
+        }
+        Ok(())
+    }
 }
 
 // A small offline-trained logistic model prioritizes investigations only.
@@ -82,12 +125,29 @@ struct Observation {
     nameservers: Vec<String>,
     #[serde(default)]
     ns_checked_at: Option<u64>,
+    #[serde(default)]
+    other_family: Option<DnsEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DnsEvidence {
+    ips: Vec<IpAddr>,
+    aliases: Vec<String>,
+    verified_at: u64,
 }
 
 impl Observation {
     fn fresh(&self, now: u64) -> bool {
         now.checked_sub(self.verified_at)
             .is_some_and(|age| age < FRESH_SECS)
+    }
+
+    fn dns_evidence(&self) -> DnsEvidence {
+        DnsEvidence {
+            ips: self.ips.clone(),
+            aliases: self.aliases.clone(),
+            verified_at: self.verified_at,
+        }
     }
 }
 
@@ -223,8 +283,9 @@ impl Intelligence {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("Corporate seed file exceeds its size limit.".into());
         }
-        let seeds: Seeds =
+        let mut seeds: Seeds =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid corporate seed file.")?;
+        seeds.include_bundled()?;
         if seeds.model.as_ref().is_some_and(|model| !model.valid()) {
             return Err("Invalid corporate ML model.".into());
         }
@@ -289,6 +350,25 @@ impl Intelligence {
             .any(|alias| suffix_matches(&self.cnames, alias))
     }
 
+    fn evidence_matches(&self, ips: &[IpAddr], aliases: &[String], all: bool) -> bool {
+        self.verified_alias(aliases)
+            || (!ips.is_empty()
+                && if all {
+                    ips.iter().all(|&ip| self.ip_matches(ip))
+                } else {
+                    ips.iter().any(|&ip| self.ip_matches(ip))
+                })
+    }
+
+    fn passive_matches(&self, entry: &Observation, time: u64, all: bool) -> bool {
+        (entry.fresh(time) && self.evidence_matches(&entry.ips, &entry.aliases, all))
+            || entry.other_family.as_ref().is_some_and(|other| {
+                time.checked_sub(other.verified_at)
+                    .is_some_and(|age| age < FRESH_SECS)
+                    && self.evidence_matches(&other.ips, &other.aliases, all)
+            })
+    }
+
     fn verified_ns(&self, entry: &Observation, time: u64) -> bool {
         entry
             .ns_checked_at
@@ -307,7 +387,7 @@ impl Intelligence {
         let Some(domain) = host(domain) else {
             return false;
         };
-        self.history.lock().ok().is_some_and(|history| {
+        self.history.try_lock().ok().is_some_and(|history| {
             history
                 .get(&domain)
                 .is_some_and(|entry| self.verified_ns(entry, now()))
@@ -321,16 +401,11 @@ impl Intelligence {
         let Some(domain) = host(domain) else {
             return false;
         };
-        let Ok(history) = self.history.lock() else {
+        let Ok(history) = self.history.try_lock() else {
             return false;
         };
         history.get(&domain).is_some_and(|entry| {
-            self.verified_ns(entry, time)
-                || (entry.fresh(time)
-                    && entry.classification == Classification::CnLinked
-                    && (self.verified_alias(&entry.aliases)
-                        || (!entry.ips.is_empty()
-                            && entry.ips.iter().all(|&ip| self.ip_matches(ip)))))
+            self.verified_ns(entry, time) || self.passive_matches(entry, time, true)
         })
     }
 
@@ -343,7 +418,10 @@ impl Intelligence {
             return;
         };
         // Permanent seed matches need no per-domain learning or journal write.
-        if self.domain_seed(&domain) || ips.is_empty() {
+        if self.domain_seed(&domain)
+            || ips.is_empty()
+            || ips.iter().any(|ip| ip.is_ipv4() != ips[0].is_ipv4())
+        {
             return;
         }
         let mut ips = ips.to_vec();
@@ -352,39 +430,54 @@ impl Intelligence {
         let mut aliases: Vec<_> = aliases.iter().filter_map(|alias| host(alias)).collect();
         aliases.sort_unstable();
         aliases.dedup();
-        let passive_match =
-            self.verified_alias(&aliases) || ips.iter().any(|&ip| self.ip_matches(ip));
         let Ok(mut history) = self.history.lock() else {
             return;
         };
-        let classification = if passive_match
-            || history
-                .get(&domain)
-                .is_some_and(|old| self.verified_ns(old, time))
-        {
-            Classification::CnLinked
-        } else {
-            Classification::Unknown
+        let old = history.get(&domain);
+        let same_family = |addresses: &[IpAddr]| {
+            addresses
+                .first()
+                .is_some_and(|ip| ip.is_ipv4() == ips[0].is_ipv4())
         };
-        if history.get(&domain).is_some_and(|old| {
-            old.fresh(time)
-                && old.classification == classification
-                && old.ips == ips
-                && old.aliases == aliases
-        }) {
-            return;
+        if let Some(old) = old {
+            let unchanged = if same_family(&old.ips) {
+                old.fresh(time) && old.ips == ips && old.aliases == aliases
+            } else {
+                old.other_family.as_ref().is_some_and(|other| {
+                    same_family(&other.ips)
+                        && time
+                            .checked_sub(other.verified_at)
+                            .is_some_and(|age| age < FRESH_SECS)
+                        && other.ips == ips
+                        && other.aliases == aliases
+                })
+            };
+            if unchanged {
+                return;
+            }
         }
-        let (nameservers, ns_checked_at) = history.get(&domain).map_or((Vec::new(), None), |old| {
+        let other_family = old.and_then(|old| {
+            if same_family(&old.ips) {
+                old.other_family.clone()
+            } else {
+                Some(old.dns_evidence())
+            }
+        });
+        let (nameservers, ns_checked_at) = old.map_or((Vec::new(), None), |old| {
             (old.nameservers.clone(), old.ns_checked_at)
         });
-        let observation = Observation {
-            classification,
+        let mut observation = Observation {
+            classification: Classification::Unknown,
             ips,
             aliases,
             verified_at: time,
             nameservers,
             ns_checked_at,
+            other_family,
         };
+        if self.passive_matches(&observation, time, false) || self.verified_ns(&observation, time) {
+            observation.classification = Classification::CnLinked;
+        }
         self.persist(
             &mut history,
             Event {
@@ -401,12 +494,11 @@ impl Intelligence {
             return None;
         }
         let domain = host(domain)?;
-        let history = self.history.lock().ok()?;
+        let history = self.history.try_lock().ok()?;
         let entry = history.get(&domain)?;
         let time = now();
         if !entry.fresh(time)
-            || self.verified_alias(&entry.aliases)
-            || entry.ips.iter().any(|&ip| self.ip_matches(ip))
+            || self.passive_matches(entry, time, false)
             || entry
                 .ns_checked_at
                 .and_then(|checked| time.checked_sub(checked))
@@ -435,8 +527,7 @@ impl Intelligence {
         let time = now();
         observation.ns_checked_at = Some(time);
         observation.classification = if self.verified_ns(&observation, time)
-            || self.verified_alias(&observation.aliases)
-            || observation.ips.iter().any(|&ip| self.ip_matches(ip))
+            || self.passive_matches(&observation, time, false)
         {
             Classification::CnLinked
         } else {
@@ -484,6 +575,53 @@ impl Intelligence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_seed_pack_is_explicit_and_geography_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SEEDS), "{}").unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.domain_seed("wechat.com"));
+        assert!(!intel.ip_matches("101.32.110.128".parse().unwrap()));
+        std::fs::write(dir.path().join(SEEDS), r#"{"bundled_seeds":true}"#).unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(intel.domain_seed("api.wechat.com"));
+        assert!(intel.ip_matches("101.32.110.128".parse().unwrap()));
+        assert!(intel.ip_matches("170.106.1.1".parse().unwrap()));
+        assert!(!intel.ip_matches("8.8.8.8".parse().unwrap()));
+        assert!(intel.verified_alias(&["edge.cdn.dnsv1.com".into()]));
+        assert!(!intel.verified_alias(&["cdn.dnsv1.com.example".into()]));
+    }
+
+    #[test]
+    fn address_families_keep_independent_freshness_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SEEDS), r#"{"prefixes":["8.8.8.0/24"]}"#).unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let domain = "dual.example";
+        let ipv4 = ["8.8.8.42".parse().unwrap()];
+        let ipv6 = ["2606:4700::1".parse().unwrap()];
+        intel.observe_at(domain, &[], &ipv4, 10);
+        intel.observe_at(domain, &[], &ipv6, 20);
+        assert!(intel.domain_direct_at(domain, 21));
+        intel.observe_at(domain, &[], &ipv4, 30);
+        intel.observe_at(domain, &[], &ipv6, 40);
+        assert!(!intel.domain_direct_at(domain, 10 + FRESH_SECS));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(JOURNAL))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.domain_direct_at(domain, 10 + FRESH_SECS));
+        intel.observe_at(domain, &[], &ipv4, 10 + FRESH_SECS);
+        assert!(intel.domain_direct_at(domain, 11 + FRESH_SECS));
+        intel.observe_at(domain, &[], &["9.9.9.9".parse().unwrap()], 12 + FRESH_SECS);
+        assert!(!intel.domain_direct_at(domain, 13 + FRESH_SECS));
+    }
 
     #[test]
     fn opt_in_and_verified_prefixes() {

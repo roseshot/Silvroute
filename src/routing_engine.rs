@@ -29,6 +29,7 @@ pub(crate) struct Engine {
     ipv6_first: bool,
     candidates: CandidateCache,
     provenance: Mutex<Provenance>,
+    corporate_io: Mutex<()>,
 }
 
 impl Engine {
@@ -45,6 +46,7 @@ impl Engine {
             ipv6_first,
             candidates: CandidateCache::default(),
             provenance: Mutex::new(Provenance::default()),
+            corporate_io: Mutex::new(()),
         }
     }
 
@@ -209,9 +211,15 @@ impl Engine {
         self.router.as_ref()?.corporate_probe_score(host)
     }
 
-    pub(crate) fn observe_corporate_ns(&self, host: &str, nameservers: &[String]) {
+    pub(crate) async fn observe_corporate_ns(&self, host: &str, nameservers: Vec<String>) {
         if let Some(router) = &self.router {
-            router.observe_corporate_ns(host, nameservers);
+            let _guard = self.corporate_io.lock().await;
+            let router = router.clone();
+            let host = host.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                router.observe_corporate_ns(&host, &nameservers);
+            })
+            .await;
         }
     }
 
@@ -221,12 +229,23 @@ impl Engine {
         };
         let alias_proxy = chain.proxy_alias(self);
         let proxy = proxy || alias_proxy;
+        {
+            let now = Instant::now();
+            let mut cache = self.provenance.lock().await;
+            for &(ip, ttl) in &chain.addresses {
+                cache.observe(ip, query.name(), proxy, ttl, now);
+            }
+        }
         if let Some(router) = &self.router
             && router.corporate_enabled()
             && !alias_proxy
             && self
                 .explicit_proxy_rule(&Address::DomainNameAddress(
-                    query.name().to_ascii().trim_end_matches('.').to_ascii_lowercase(),
+                    query
+                        .name()
+                        .to_ascii()
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase(),
                     0,
                 ))
                 .is_none()
@@ -238,12 +257,13 @@ impl Engine {
         {
             let aliases: Vec<_> = chain.aliases.iter().map(|name| name.to_ascii()).collect();
             let ips: Vec<_> = chain.addresses.iter().map(|(ip, _)| *ip).collect();
-            router.observe_corporate_dns(&query.name().to_ascii(), &aliases, &ips);
-        }
-        let now = Instant::now();
-        let mut cache = self.provenance.lock().await;
-        for (ip, ttl) in chain.addresses {
-            cache.observe(ip, query.name(), proxy, ttl, now);
+            let host = query.name().to_ascii();
+            let router = router.clone();
+            let _guard = self.corporate_io.lock().await;
+            let _ = tokio::task::spawn_blocking(move || {
+                router.observe_corporate_dns(&host, &aliases, &ips);
+            })
+            .await;
         }
     }
     /// An original domain is retained for observation; only the plan's targets are dialed.
@@ -418,11 +438,7 @@ mod tests {
         query.set_query_type(RecordType::A);
         let mut response = Message::response(42, hickory_resolver::proto::op::OpCode::Query);
         response.add_query(query.clone());
-        response.add_answer(Record::from_rdata(
-            name,
-            60,
-            RData::A(A::new(8, 8, 8, 42)),
-        ));
+        response.add_answer(Record::from_rdata(name, 60, RData::A(A::new(8, 8, 8, 42))));
         assert!(engine.dns_proxy("api.example."));
         engine.record_dns(&query, &response, true).await;
         assert!(!engine.dns_proxy("api.example."));

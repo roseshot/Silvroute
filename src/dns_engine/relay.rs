@@ -88,7 +88,8 @@ impl Relay {
                         relay
                             .outbound
                             .engine
-                            .observe_corporate_ns(&host, &result.unwrap_or_default());
+                            .observe_corporate_ns(&host, result.unwrap_or_default())
+                            .await;
                     }
                     if let Ok(mut pending) = relay.pending.lock() {
                         pending.remove(&host);

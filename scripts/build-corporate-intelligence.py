@@ -96,7 +96,8 @@ def build(data):
             break
         linked = expanded
     result = {"domains": [], "cnames": [], "nameservers": [], "prefixes": [],
-              "asn_prefixes": {}, "active_dns": bool(data.get("active_dns", False))}
+              "asn_prefixes": {}, "active_dns": bool(data.get("active_dns", False)),
+              "bundled_seeds": bool(data.get("bundled_seeds", False))}
     for resource in data.get("resources", []):
         if resource["entity"] not in entities or not resource.get("source"):
             raise ValueError("resource needs an entity and reviewed evidence")

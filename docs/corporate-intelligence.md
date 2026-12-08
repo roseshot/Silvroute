@@ -16,6 +16,7 @@ corporate mode.
 
 ```json
 {
+  "bundled_seeds": true,
   "domains": [],
   "cnames": [],
   "nameservers": [],
@@ -25,7 +26,17 @@ corporate mode.
 }
 ```
 
-Populate only from independently reviewed evidence. Prefixes are canonical
+The optional `bundled_seeds` flag loads the source-referenced snapshot in
+[`data/corporate-seeds.json`](../data/corporate-seeds.json). It covers a limited
+set of Tencent/WeChat, Alibaba Cloud DNS and Volcano Engine CDN/DNS resources,
+plus Tencent's documented public cloud ranges including Singapore and the US.
+It is not a complete ASN table or a global corpus. The default is false,
+preserving existing local policies. To revoke a bundled entry before the
+next release, disable the bundle and supply reviewed local seeds instead.
+The snapshot is part of the executable and is updated only by replacing the
+executable; no remote policy is downloaded automatically.
+
+Populate additional seeds only from independently reviewed evidence. Prefixes are canonical
 IPv4/IPv6 CIDRs. `asn_prefixes` maps an ASN to reviewed eligible prefixes;
 never automatically trust all its announcements or transit routes. A
 nameserver suffix must identify an actual provider, not a public suffix or
@@ -39,6 +50,10 @@ a generic shared naming service. All seeds are trusted local policy inputs.
    nonzero-TTL candidates; a proxy alias prevents promotion. All eligible
    addresses matching verified prefixes or an exclusive alias can authorize
    the next DNS query. A mixed response cannot authorize by prefix alone.
+   A and AAAA evidence is retained independently: a change or refresh in one
+   family cannot erase or extend the other family's evidence. A verified
+   family can classify the domain, but each actual named candidate must
+   still pass its own authorization gate.
 3. If enabled, queue unknown names for active NS discovery only. The bounded
    single worker deduplicates 64 pending names and spaces queries by at least
    two seconds. It queries NS via the existing Proxy DNS transport, optionally
@@ -68,9 +83,11 @@ Historical events remain. No raw per-query stream is saved.
 
 The journal contains sensitive domain and infrastructure history, is created
 with restrictive Unix permissions, and must be protected and used by a single
-writer. Current durable appends are synchronous; large deployments need a
-bounded persistence worker and audited recovery/compaction. A corrupt
-journal fails startup rather than silently discarding history.
+writer. Durable appends are serialized through Tokio's blocking pool; the
+DNS response waits for persistence before publishing new learning. Concurrent
+lookups fail closed rather than waiting for a writer-held journal mutex.
+Large deployments still need audited recovery/compaction that preserves
+history. A corrupt journal fails startup rather than silently discarding it.
 
 ## Offline corporate graph and model
 
@@ -115,7 +132,7 @@ before constructing the corporate graph. Do not feed it private user DNS logs.
 
 Registry/RDAP/ASN ingestion must be reviewed offline; an IP allocation or
 an ASN origin alone does not establish every tenant's legal operator. No
-global production registry corpus or calibrated weights are bundled. The
+complete global production registry corpus or calibrated weights are bundled. The
 runtime makes no RDAP/HTTP requests and cannot see a hidden origin. Its
 active capability is DNS NS discovery; future sources need independent
 verification and an explicitly authorized privacy-preserving transport.
@@ -123,6 +140,7 @@ verification and an explicitly authorized privacy-preserving transport.
 ## Validation
 
 `cargo test intelligence::tests` exercises prefix matching, cache freshness,
-restart, stale refresh, mixed candidates, NS evidence and seed revocation.
+restart, independent address-family freshness, starter seeds, stale refresh,
+mixed candidates, NS evidence and seed revocation.
 `python3 scripts/test_corporate_intelligence.py` exercises control traversal
 and the training feature pipeline. Test fixtures are not production attribution.
