@@ -329,7 +329,9 @@ method = "aes-256-gcm"
         );
         assert!(!document.contains("[vault]"));
         assert_eq!(
-            load_from(&path).unwrap().unwrap().proxies[0].profile.address,
+            load_from(&path).unwrap().unwrap().proxies[0]
+                .profile
+                .address,
             "127.0.0.1:8388"
         );
     }

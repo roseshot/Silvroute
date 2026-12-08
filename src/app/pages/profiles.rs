@@ -45,9 +45,8 @@ impl App {
                     column![text(&proxy.name), text(&proxy.profile.address).size(13)].width(Fill),
                     text(proxy.profile.method).size(12),
                     text(self.latency.get(&proxy.id).map_or("—", String::as_str)).size(12),
-                    button("Tunnel test").on_press_maybe(
-                        editable.then_some(Message::TestProxy(proxy.id))
-                    ),
+                    button("Tunnel test")
+                        .on_press_maybe(editable.then_some(Message::TestProxy(proxy.id))),
                 ]
                 .spacing(8),
             );
@@ -78,11 +77,13 @@ impl App {
                 ),
             ]
             .spacing(8),
-            text(if self.maintenance == Some(crate::app::Maintenance::Subscription) {
-                "Downloading..."
-            } else {
-                "Import or refresh profiles while disconnected."
-            })
+            text(
+                if self.maintenance == Some(crate::app::Maintenance::Subscription) {
+                    "Downloading..."
+                } else {
+                    "Import or refresh profiles while disconnected."
+                }
+            )
             .size(13),
         ]
         .spacing(10);

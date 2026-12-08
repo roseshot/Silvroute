@@ -337,13 +337,6 @@ jobs:
       - name: Capture native GUI overview and navigation
         if: runner.os == 'Linux'
         run: xvfb-run -a python3 scripts/validate-gui.py --executable target/debug/silvroute --output gui-screenshots
-      - name: Upload native GUI screenshots
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
-        with:
-          name: gui-${{ matrix.platform }}
-          path: gui-screenshots/*.png
-          if-no-files-found: error
       - name: Verify selected lockfile
         if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
         run: git diff --exit-code -- Cargo.lock

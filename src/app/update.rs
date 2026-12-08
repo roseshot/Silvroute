@@ -102,25 +102,21 @@ impl App {
                 }
             }
             Message::ShareUrl(value) if self.editable() => self.share_url = value,
-            Message::Import if self.editable() => {
-                match self.proxies.import(&self.share_url.0) {
-                    Ok(count) => {
-                        zeroize::Zeroize::zeroize(&mut self.share_url.0);
-                        self.sync_draft();
-                        self.changed(&format!("Imported {count} proxy(s)."));
-                    }
-                    Err(error) => self.notice = error,
+            Message::Import if self.editable() => match self.proxies.import(&self.share_url.0) {
+                Ok(count) => {
+                    zeroize::Zeroize::zeroize(&mut self.share_url.0);
+                    self.sync_draft();
+                    self.changed(&format!("Imported {count} proxy(s)."));
                 }
-            }
-            Message::SaveProfile if self.editable() => {
-                match crate::storage::save(&self.proxies) {
-                    Ok(()) => {
-                        self.auto_save = true;
-                        self.notice = "Configuration saved. Auto-save enabled.".into();
-                    }
-                    Err(error) => self.notice = error,
+                Err(error) => self.notice = error,
+            },
+            Message::SaveProfile if self.editable() => match crate::storage::save(&self.proxies) {
+                Ok(()) => {
+                    self.auto_save = true;
+                    self.notice = "Configuration saved. Auto-save enabled.".into();
                 }
-            }
+                Err(error) => self.notice = error,
+            },
             Message::LoadProfile if self.editable() => {
                 self.notice = match crate::storage::load() {
                     Ok(Some(list)) => {
