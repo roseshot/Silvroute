@@ -69,6 +69,35 @@ a generic shared naming service. All seeds are trusted local policy inputs.
    family, or a verified candidate prefix. Proxy alias and numeric provenance
    constraints remain intact. Initial answers retain their original source.
 
+## Resource-first lookup indexes
+
+The runtime groups observed bindings by exact IP or normalized CNAME:
+
+* `InfrastructureKey -> {verified, domains: Domain -> (A time, AAAA time)}`
+* `Domain -> Direct DNS authorization timestamps` (A, AAAA, independent NS)
+
+A verified key can serve any number of domains. A domain must have its own
+validated DNS answer pointing to the key; merely sharing an unverified IP
+with a corporate domain does not verify that IP or authorize another name.
+For IP-based promotion, all addresses of at least one observed answer family
+must be verified; an exclusive verified CNAME may authorize that family
+instead. ACL and DNS provenance constraints are unchanged.
+
+The second index is a materialized policy projection: after a verified
+binding has been stored, the next domain lookup is a hash-table lookup plus
+at most three timestamp checks, without an IP range search, ML, or extra
+DNS query. A and AAAA bindings maintain separate timestamps. At 30 days
+an edge becomes stale without deletion; a new conflicting observation
+replaces only that domain's current edges. The original events remain in
+the append-only journal. Restart reconstructs both indexes from the latest
+observations and current seeds; revoked seed keys no longer authorize DNS.
+
+The current journal format remains compatible, and the latest per-domain
+observation is retained for ML triage and replay. The reverse index and policy
+projection are in memory, not an independently persisted database. Shared
+domain names use reference-counted strings, but total memory still grows with
+the number of observed resource/domain edges.
+
 ## Persistent knowledge
 
 Observations append to `resources/corporate-attribution.jsonl` only when
@@ -141,6 +170,7 @@ verification and an explicitly authorized privacy-preserving transport.
 
 `cargo test intelligence::tests` exercises prefix matching, cache freshness,
 restart, independent address-family freshness, starter seeds, stale refresh,
-mixed candidates, NS evidence and seed revocation.
+mixed candidates, NS evidence, seed revocation, reverse resource groups,
+shared IP isolation and materialized Direct DNS policy.
 `python3 scripts/test_corporate_intelligence.py` exercises control traversal
 and the training feature pipeline. Test fixtures are not production attribution.

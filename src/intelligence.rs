@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -142,6 +142,14 @@ impl Observation {
             .is_some_and(|age| age < FRESH_SECS)
     }
 
+    fn families(&self) -> impl Iterator<Item = (&[IpAddr], &[String], u64)> {
+        let primary = (self.ips.as_slice(), self.aliases.as_slice(), self.verified_at);
+        let other = self.other_family.iter().map(|other| {
+            (other.ips.as_slice(), other.aliases.as_slice(), other.verified_at)
+        });
+        std::iter::once(primary).chain(other)
+    }
+
     fn dns_evidence(&self) -> DnsEvidence {
         DnsEvidence {
             ips: self.ips.clone(),
@@ -155,6 +163,98 @@ impl Observation {
 struct Event {
     domain: String,
     observation: Observation,
+}
+
+// The resource key is independently verified against the current seed set.
+// Merely observing a corporate domain at an IP cannot verify that IP.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum InfrastructureKey {
+    Ip(IpAddr),
+    Cname(String),
+}
+
+impl InfrastructureKey {
+    fn from_answer<'a>(
+        ips: &'a [IpAddr],
+        aliases: &'a [String],
+    ) -> impl Iterator<Item = Self> + 'a {
+        ips.iter()
+            .copied()
+            .map(Self::Ip)
+            .chain(aliases.iter().cloned().map(Self::Cname))
+    }
+}
+
+type FamilyTimes = [Option<u64>; 2];
+
+fn family_index(ips: &[IpAddr]) -> usize {
+    usize::from(ips.first().is_some_and(IpAddr::is_ipv6))
+}
+
+struct ResourceDomains {
+    verified: bool,
+    domains: HashMap<Arc<str>, FamilyTimes>,
+}
+
+// Inverted resource index plus a materialized, constant-time DNS decision
+// index. The original per-domain observations are retained for ML and journal
+// compatibility. Names are shared across indexes, not copied for each edge.
+#[derive(Default)]
+struct History {
+    infrastructure: HashMap<InfrastructureKey, ResourceDomains>,
+    direct_dns: HashMap<Arc<str>, [Option<u64>; 3]>,
+    observations: HashMap<Arc<str>, Observation>,
+}
+
+impl History {
+    fn remove(&mut self, domain: &str) {
+        self.direct_dns.remove(domain);
+        if let Some(old) = self.observations.remove(domain) {
+            for (ips, aliases, _) in old.families() {
+                for key in InfrastructureKey::from_answer(ips, aliases) {
+                    let empty = self.infrastructure.get_mut(&key).is_some_and(|group| {
+                        group.domains.remove(domain);
+                        group.domains.is_empty()
+                    });
+                    if empty {
+                        self.infrastructure.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    fn family_authorized(
+        &self,
+        domain: &str,
+        ips: &[IpAddr],
+        aliases: &[String],
+        time: u64,
+    ) -> bool {
+        let family = family_index(ips);
+        let verified = |key: &InfrastructureKey| {
+            self.infrastructure.get(key).is_some_and(|group| {
+                group.verified
+                    && group
+                        .domains
+                        .get(domain)
+                        .is_some_and(|edge| edge[family] == Some(time))
+            })
+        };
+        aliases
+            .iter()
+            .any(|alias| verified(&InfrastructureKey::Cname(alias.clone())))
+            || (!ips.is_empty() && ips.iter().all(|&ip| verified(&InfrastructureKey::Ip(ip))))
+    }
+
+    fn direct_at(&self, domain: &str, time: u64) -> bool {
+        self.direct_dns.get(domain).is_some_and(|timestamps| {
+            timestamps.iter().flatten().any(|&verified| {
+                time.checked_sub(verified)
+                    .is_some_and(|age| age < FRESH_SECS)
+            })
+        })
+    }
 }
 
 #[derive(Default)]
@@ -265,7 +365,7 @@ pub(crate) struct Intelligence {
     active_dns: bool,
     model: Option<Model>,
     prefixes: Prefixes,
-    history: Mutex<HashMap<String, Observation>>,
+    history: Mutex<History>,
     journal: PathBuf,
 }
 
@@ -324,16 +424,65 @@ impl Intelligence {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err("Unable to read corporate attribution journal.".into()),
         }
-        Ok(Some(Self {
+        let mut intel = Self {
             domains: names(seeds.domains)?,
             cnames: names(seeds.cnames)?,
             nameservers: names(seeds.nameservers)?,
             active_dns: seeds.active_dns,
             model: seeds.model,
             prefixes,
-            history: Mutex::new(history),
+            history: Mutex::new(History::default()),
             journal,
-        }))
+        };
+        let mut indexes = History::default();
+        for (domain, observation) in history {
+            intel.install_observation(
+                &mut indexes,
+                Event {
+                    domain,
+                    observation,
+                },
+            );
+        }
+        intel.history = Mutex::new(indexes);
+        Ok(Some(intel))
+    }
+
+    fn install_observation(&self, history: &mut History, event: Event) {
+        let domain: Arc<str> = event.domain.into();
+        history.remove(&domain);
+        let observation = event.observation;
+        for (ips, aliases, verified_at) in observation.families() {
+            let family = family_index(ips);
+            for key in InfrastructureKey::from_answer(ips, aliases) {
+                let group = history.infrastructure.entry(key.clone()).or_insert_with(|| {
+                    let verified = match &key {
+                        InfrastructureKey::Ip(ip) => self.ip_matches(*ip),
+                        InfrastructureKey::Cname(alias) => suffix_matches(&self.cnames, alias),
+                    };
+                    ResourceDomains {
+                        verified,
+                        domains: HashMap::new(),
+                    }
+                });
+                group.domains.entry(domain.clone()).or_default()[family] = Some(verified_at);
+            }
+        }
+        let mut timestamps = [None; 3];
+        for (ips, aliases, verified_at) in observation.families() {
+            if history.family_authorized(&domain, ips, aliases, verified_at) {
+                timestamps[family_index(ips)] = Some(verified_at);
+            }
+        }
+        if let Some(checked_at) = observation.ns_checked_at
+            && self.verified_ns(&observation, checked_at)
+        {
+            timestamps[2] = Some(checked_at);
+        }
+        if timestamps.iter().any(Option::is_some) {
+            history.direct_dns.insert(domain.clone(), timestamps);
+        }
+        history.observations.insert(domain, observation);
     }
 
     pub(crate) fn domain_seed(&self, domain: &str) -> bool {
@@ -389,7 +538,8 @@ impl Intelligence {
         };
         self.history.try_lock().ok().is_some_and(|history| {
             history
-                .get(&domain)
+                .observations
+                .get(domain.as_str())
                 .is_some_and(|entry| self.verified_ns(entry, now()))
         })
     }
@@ -404,9 +554,7 @@ impl Intelligence {
         let Ok(history) = self.history.try_lock() else {
             return false;
         };
-        history.get(&domain).is_some_and(|entry| {
-            self.verified_ns(entry, time) || self.passive_matches(entry, time, true)
-        })
+        history.direct_at(&domain, time)
     }
 
     pub(crate) fn domain_direct(&self, domain: &str) -> bool {
@@ -433,7 +581,7 @@ impl Intelligence {
         let Ok(mut history) = self.history.lock() else {
             return;
         };
-        let old = history.get(&domain);
+        let old = history.observations.get(domain.as_str());
         let same_family = |addresses: &[IpAddr]| {
             addresses
                 .first()
@@ -495,7 +643,7 @@ impl Intelligence {
         }
         let domain = host(domain)?;
         let history = self.history.try_lock().ok()?;
-        let entry = history.get(&domain)?;
+        let entry = history.observations.get(domain.as_str())?;
         let time = now();
         if !entry.fresh(time)
             || self.passive_matches(entry, time, false)
@@ -518,7 +666,7 @@ impl Intelligence {
         let Ok(mut history) = self.history.lock() else {
             return;
         };
-        let Some(mut observation) = history.get(&domain).cloned() else {
+        let Some(mut observation) = history.observations.get(domain.as_str()).cloned() else {
             return;
         };
         observation.nameservers = nameservers.iter().filter_map(|ns| host(ns)).collect();
@@ -542,7 +690,7 @@ impl Intelligence {
         );
     }
 
-    fn persist(&self, history: &mut HashMap<String, Observation>, event: Event) {
+    fn persist(&self, history: &mut History, event: Event) {
         // No expiry deletion and no raw-query stream: append only when evidence
         // changes or a stale record is refreshed. Fail closed on storage error.
         let written = (|| -> std::io::Result<()> {
@@ -560,7 +708,7 @@ impl Intelligence {
             file.sync_data()
         })();
         if written.is_ok() {
-            history.insert(event.domain, event.observation);
+            self.install_observation(history, event);
         } else {
             history.remove(&event.domain);
             eprintln!("Unable to persist corporate attribution; learned authorization withheld.");
@@ -624,6 +772,92 @@ mod tests {
     }
 
     #[test]
+    fn reverse_resource_groups_project_each_observed_domain() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SEEDS),
+            r#"{"prefixes":["8.8.8.0/24"],"cnames":["edge.example"]}"#,
+        )
+        .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "8.8.8.42".parse().unwrap();
+        let other = "9.9.9.9".parse().unwrap();
+        let alias = "sg.edge.example".to_owned();
+        intel.observe_at("one.example", std::slice::from_ref(&alias), &[ip], 10);
+        intel.observe_at("two.example", std::slice::from_ref(&alias), &[ip], 20);
+        intel.observe_at("shared.example", &[], &[other], 20);
+        {
+            let history = intel.history.lock().unwrap();
+            let group = &history.infrastructure[&InfrastructureKey::Ip(ip)];
+            assert!(group.verified);
+            assert_eq!(group.domains.len(), 2);
+            assert_eq!(group.domains["one.example"][0], Some(10));
+            assert_eq!(group.domains["two.example"][0], Some(20));
+            let group = &history.infrastructure[&InfrastructureKey::Cname(alias.clone())];
+            assert_eq!(group.domains.len(), 2);
+        }
+        assert!(intel.domain_direct_at("one.example", 21));
+        assert!(intel.domain_direct_at("two.example", 21));
+        assert!(!intel.domain_direct_at("unseen.example", 21));
+        assert!(!intel.domain_direct_at("shared.example", 21));
+        assert!(!intel.domain_direct_at("one.example", 10 + FRESH_SECS));
+        assert!(intel.domain_direct_at("two.example", 10 + FRESH_SECS));
+        assert_eq!(
+            intel.history.lock().unwrap().infrastructure[&InfrastructureKey::Ip(ip)]
+                .domains
+                .len(),
+            2
+        );
+        // A changed binding revokes only that domain, not other users of the key.
+        intel.observe_at("one.example", &[], &[other], 30);
+        assert!(!intel.domain_direct_at("one.example", 31));
+        assert!(intel.domain_direct_at("two.example", 31));
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.domain_direct_at("one.example", 31));
+        assert!(intel.domain_direct_at("two.example", 31));
+        assert_eq!(
+            intel.history.lock().unwrap().infrastructure[&InfrastructureKey::Ip(ip)]
+                .domains
+                .len(),
+            1
+        );
+        drop(intel);
+        // Removing the seed invalidates the projected policy, not the history.
+        std::fs::write(dir.path().join(SEEDS), "{}").unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.domain_direct_at("two.example", 31));
+        assert_eq!(
+            intel.history.lock().unwrap().infrastructure[&InfrastructureKey::Ip(ip)]
+                .domains
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn verified_name_does_not_promote_unverified_shared_ip() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SEEDS),
+            r#"{"domains":["corp.example"],"cnames":["edge.example"]}"#,
+        )
+        .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "9.9.9.9".parse().unwrap();
+        intel.observe_at("corp.example", &[], &[ip], 10);
+        intel.observe_at("cdn.example", &["sg.edge.example".into()], &[ip], 10);
+        intel.observe_at("unrelated.example", &[], &[ip], 11);
+        assert!(intel.domain_direct_at("corp.example", 12));
+        assert!(intel.domain_direct_at("cdn.example", 12));
+        assert!(!intel.domain_direct_at("unrelated.example", 12));
+        let history = intel.history.lock().unwrap();
+        assert!(!history.infrastructure[&InfrastructureKey::Ip(ip)].verified);
+        let group = &history.infrastructure[&InfrastructureKey::Ip(ip)];
+        assert_eq!(group.domains.len(), 2);
+    }
+
+    #[test]
     fn opt_in_and_verified_prefixes() {
         let dir = tempfile::tempdir().unwrap();
         assert!(Intelligence::open(dir.path()).unwrap().is_none());
@@ -654,7 +888,14 @@ mod tests {
         assert!(!intel.domain_direct_at(domain, 10 + FRESH_SECS));
         drop(intel);
         let intel = Intelligence::open(dir.path()).unwrap().unwrap();
-        assert!(intel.history.lock().unwrap().contains_key(domain));
+        assert!(
+            intel
+                .history
+                .lock()
+                .unwrap()
+                .observations
+                .contains_key(domain)
+        );
         assert!(!intel.domain_direct_at(domain, 10 + FRESH_SECS));
         intel.observe_at(domain, &[], &ips, 10 + FRESH_SECS);
         assert!(intel.domain_direct_at(domain, 11 + FRESH_SECS));
@@ -685,7 +926,7 @@ mod tests {
         assert!(intel.domain_direct("api.example"));
         assert!(intel.domain_independent_direct("api.example"));
         assert_eq!(
-            intel.history.lock().unwrap()["api.example"].classification,
+            intel.history.lock().unwrap().observations["api.example"].classification,
             Classification::CnLinked
         );
         assert!(intel.probe_score("api.example").is_none());
