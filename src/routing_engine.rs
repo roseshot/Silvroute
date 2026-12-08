@@ -187,7 +187,7 @@ impl Engine {
             if self
                 .router
                 .as_ref()
-                .is_some_and(|router| router.corporate_domain_direct(host))
+                .is_some_and(|router| router.corporate_dns_direct(host))
             {
                 false
             } else {
@@ -437,6 +437,10 @@ mod tests {
             self.0.domain_direct(host)
         }
 
+        fn corporate_dns_direct(&self, host: &str) -> bool {
+            self.0.dns_direct(host)
+        }
+
         fn corporate_ip_direct(&self, ip: IpAddr) -> bool {
             self.0.ip_matches(ip)
         }
@@ -453,7 +457,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("corporate-intelligence.json"),
-            r#"{"prefixes":["8.8.8.0/24"]}"#,
+            r#"{"prefixes":["8.8.8.0/24"],"cnames":["edge.example.net"]}"#,
         )
         .unwrap();
         let intel = crate::intelligence::Intelligence::open(dir.path())
@@ -473,6 +477,8 @@ mod tests {
         let mut response = Message::response(42, hickory_resolver::proto::op::OpCode::Query);
         response.add_query(query.clone());
         response.add_answer(Record::from_rdata(name, 60, RData::A(A::new(8, 8, 8, 42))));
+        assert!(!engine.dns_proxy("sg.edge.example.net."));
+        assert!(engine.dns_proxy("other.example.net."));
         assert!(engine.dns_proxy("api.example."));
         engine.record_dns(&query, &response, true).await;
         assert!(!engine.dns_proxy("api.example."));

@@ -108,6 +108,11 @@ pub trait AdaptiveRouter: Send + Sync {
         false
     }
 
+    /// Resolver preference may use retained associations without authorizing transport.
+    fn corporate_dns_direct(&self, host: &str) -> bool {
+        self.corporate_domain_direct(host)
+    }
+
     fn corporate_access_due(&self, _host: &str) -> bool {
         false
     }

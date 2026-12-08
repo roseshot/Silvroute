@@ -378,6 +378,12 @@ impl AdaptiveRouter for Policy {
             .is_some_and(|intel| intel.domain_direct(host))
     }
 
+    fn corporate_dns_direct(&self, host: &str) -> bool {
+        self.intelligence
+            .as_ref()
+            .is_some_and(|intel| intel.dns_direct(host))
+    }
+
     fn corporate_access_due(&self, host: &str) -> bool {
         self.intelligence
             .as_ref()

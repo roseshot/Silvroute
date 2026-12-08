@@ -138,12 +138,27 @@ projection are in memory, not an independently persisted database. Shared
 domain names use reference-counted strings, but total memory still grows with
 the number of observed resource/domain edges.
 
+## Association-first DNS selection
+
+Explicit ACL remains authoritative. Verified domain and CNAME seed scopes
+select Direct DNS immediately, including queries for CDN node names. Learned
+IP/CNAME associations with positive projected evidence select Direct DNS
+before network resolution; retained exact stale associations also prefer
+Direct DNS to refresh evidence until the inactivity deadline. Stale evidence
+does not grant Direct transport. If the new DNS answer no longer verifies
+the binding, its projection is updated and subsequent requests use Proxy DNS
+unless independent evidence remains. Fresh root inheritance follows the
+existing opt-in setting; stale evidence never expands to unseen siblings.
+A genuinely unknown name still starts with Proxy DNS. No dual-resolver
+comparison or automatic cross-source retry is introduced.
+
 ## Persistent knowledge and retention
 
 Evidence freshness and visit retention are independent. At 30 days evidence
-becomes stale, not deleted. A stale dynamic authorization cannot alone
-authorize Direct. Ordinary Proxy DNS or active evidence investigation can
-revalidate it, but an access-only event never refreshes evidence freshness.
+becomes stale, not deleted. A stale dynamic authorization cannot alone authorize Direct transport.
+Previously verified, retained exact associations prefer Direct DNS for
+revalidation; unknown or revoked associations use Proxy DNS. An access-only
+event never refreshes evidence freshness.
 
 After 90 days with no application DNS request or named connection for a
 learned FQDN, its observations, access records, root member/exception and

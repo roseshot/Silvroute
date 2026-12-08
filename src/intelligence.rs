@@ -920,6 +920,44 @@ impl Intelligence {
         self.domain_direct_at(domain, now())
     }
 
+    // DNS selection and transport authorization are distinct. A retained,
+    // previously verified exact binding may refresh through Direct DNS, but
+    // stale evidence alone never authorizes a Direct connection.
+    fn dns_direct_at(&self, domain: &str, time: u64) -> bool {
+        let Some(domain) = host(domain) else {
+            return false;
+        };
+        if self.domain_seed(&domain) || suffix_matches(&self.cnames, &domain) {
+            return true;
+        }
+        let Ok(history) = self.history.try_lock() else {
+            return false;
+        };
+        if let Some(&last) = history.last_access.get(domain.as_str()) {
+            if expired_access(last, time) {
+                return false;
+            }
+            let root = root_domain(&domain);
+            if let Some(times) = history
+                .roots
+                .get(root)
+                .and_then(|group| group.members.get(domain.as_str()))
+            {
+                // Unknown/contrary observations have no verified timestamp.
+                // Only current seed/GeoIP-supported associations are projected.
+                return times.iter().flatten().any(|&verified| verified <= time);
+            }
+            return false;
+        }
+        // An unseen sibling still requires a fresh root policy and the
+        // configured inheritance setting; stale siblings cannot authorize it.
+        history.direct_at(&domain, time, self.infer_root_from_subdomain)
+    }
+
+    pub(crate) fn dns_direct(&self, domain: &str) -> bool {
+        self.dns_direct_at(domain, now())
+    }
+
     fn observe_at(&self, domain: &str, aliases: &[String], ips: &[IpAddr], time: u64) {
         let Some(domain) = host(domain) else {
             return;
@@ -1300,13 +1338,43 @@ mod tests {
     }
 
     #[test]
-    fn retention_prunes_all_expired_events_but_keeps_shared_resources() {
+    fn retained_chain_prefers_direct_dns_without_stale_transport_permission() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(SEEDS),
-            r#"{"prefixes":["8.8.8.0/24"]}"#,
+            r#"{"cnames":["edge.example.net"],"infer_root_from_subdomain":true}"#,
         )
         .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "9.9.9.9".parse().unwrap();
+        let domain = "api.example.com";
+        let alias = "sg.edge.example.net";
+        assert!(intel.dns_direct_at(alias, 10));
+        assert!(!intel.dns_direct_at("other.example.net", 10));
+        assert!(!intel.dns_direct_at(domain, 10));
+        intel.observe_at(domain, &[alias.into()], &[ip], 10);
+        assert!(intel.dns_direct_at(domain, 11));
+        assert!(intel.domain_direct_at(domain, 11));
+        assert!(intel.dns_direct_at("new.example.com", 11));
+        let stale = 10 + FRESH_SECS;
+        assert!(intel.dns_direct_at(domain, stale));
+        assert!(!intel.domain_direct_at(domain, stale));
+        assert!(!intel.dns_direct_at("new.example.com", stale));
+        assert!(!intel.dns_direct_at(domain, 10 + RETENTION_SECS));
+        intel.observe_at(domain, &["us.edge.example.net".into()], &[ip], stale);
+        assert!(intel.domain_direct_at(domain, stale + 1));
+        intel.observe_at(domain, &["unverified.example.net".into()], &[ip], stale + 2);
+        assert!(!intel.dns_direct_at(domain, stale + 3));
+        assert!(!intel.domain_direct_at(domain, stale + 3));
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.dns_direct_at(domain, stale + 3));
+    }
+
+    #[test]
+    fn retention_prunes_all_expired_events_but_keeps_shared_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SEEDS), r#"{"prefixes":["8.8.8.0/24"]}"#).unwrap();
         let intel = Intelligence::open(dir.path()).unwrap().unwrap();
         let ip = "8.8.8.42".parse().unwrap();
         let day = 24 * 60 * 60;
@@ -1370,11 +1438,21 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(
-            intel.history.lock().unwrap().last_access.contains_key(domain)
+            intel
+                .history
+                .lock()
+                .unwrap()
+                .last_access
+                .contains_key(domain)
         );
         intel.touch_at(domain, RETENTION_SECS + ACCESS_BUCKET_SECS);
         assert!(
-            !intel.history.lock().unwrap().last_access.contains_key(domain)
+            !intel
+                .history
+                .lock()
+                .unwrap()
+                .last_access
+                .contains_key(domain)
         );
         assert!(
             std::fs::read_to_string(dir.path().join(JOURNAL))
