@@ -1,15 +1,123 @@
 //! Optional CN IP membership for explicitly direct domain destinations.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::route_policy::{AdaptiveRouter, CandidateCacheEvent, DnsFailure, RouteDecision};
+use maxminddb::{Reader, geoip2};
 use prost::Message;
 use shadowsocks::relay::Address;
 
 use crate::route_stats::RouteStats;
+
+/// Database format is selected explicitly; old configurations retain DAT.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Database {
+    #[default]
+    Dat,
+    Mmdb,
+    Both,
+}
+
+impl Database {
+    pub const ALL: [Self; 3] = [Self::Dat, Self::Mmdb, Self::Both];
+
+    pub(crate) fn uses_dat(self) -> bool {
+        matches!(self, Self::Dat | Self::Both)
+    }
+
+    fn uses_mmdb(self) -> bool {
+        matches!(self, Self::Mmdb | Self::Both)
+    }
+}
+
+impl std::fmt::Display for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Dat => "DAT",
+            Self::Mmdb => "MMDB",
+            Self::Both => "DAT + MMDB (agreement)",
+        })
+    }
+}
+
+const MAX_MMDB_SIZE: u64 = 64 * 1024 * 1024;
+const MMDB_NAME: &str = "geoip.mmdb";
+
+struct Mmdb(Reader<Vec<u8>>);
+
+impl Mmdb {
+    fn decode(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_MMDB_SIZE {
+            return Err("MMDB database exceeds its size limit.".into());
+        }
+        let reader = Reader::from_source(bytes).map_err(|_| "Invalid MMDB database.")?;
+        // Accept MaxMind-style country and city databases, not ASN-only data.
+        let kind = &reader.metadata().database_type;
+        if !(kind.ends_with("-Country") || kind.ends_with("-City")) {
+            return Err("MMDB must contain country or city geolocation records.".into());
+        }
+        reader
+            .verify()
+            .map_err(|_| "MMDB database failed structural verification.")?;
+        Ok(Self(reader))
+    }
+
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|_| "Missing or unreadable resources/geoip.mmdb.")?;
+        let mut bytes = Vec::new();
+        file.take(MAX_MMDB_SIZE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Unable to read MMDB database.")?;
+        Self::decode(bytes)
+    }
+
+    fn matches(&self, ip: IpAddr) -> bool {
+        // Missing records, malformed fields and lookup errors cannot authorize Direct.
+        self.0
+            .lookup(ip)
+            .ok()
+            .and_then(|result| result.decode::<geoip2::Country<'_>>().ok().flatten())
+            .and_then(|record| record.country.iso_code)
+            == Some("CN")
+    }
+}
+
+struct Membership {
+    dat: Option<China>,
+    mmdb: Option<Mmdb>,
+}
+
+impl Membership {
+    fn open(root: &Path, database: Database) -> Result<Self, String> {
+        let dat = if database.uses_dat() {
+            let directory = crate::resources::active(root)?;
+            let file = File::open(directory.join("geoip-only-cn-private.dat"))
+                .map_err(|_| "Missing geoip-only-cn-private.dat. Update routing databases first.")?;
+            Some(China::decode(BufReader::new(file))?)
+        } else {
+            None
+        };
+        // Locally supplied MMDB stays outside the downloaded DAT generations.
+        let mmdb = if database.uses_mmdb() {
+            Some(Mmdb::open(&root.join(MMDB_NAME))?)
+        } else {
+            None
+        };
+        Ok(Self { dat, mmdb })
+    }
+
+    fn matches(&self, ip: IpAddr) -> bool {
+        // Agreement mode is deliberately an intersection, never a permissive union.
+        (self.dat.is_some() || self.mmdb.is_some())
+            && self.dat.as_ref().is_none_or(|dat| dat.matches(ip))
+            && self.mmdb.as_ref().is_none_or(|mmdb| mmdb.matches(ip))
+    }
+}
 
 #[derive(Clone, PartialEq, Message)]
 struct Header {
@@ -127,7 +235,7 @@ pub fn validate_data(bytes: &[u8]) -> Result<(), String> {
 }
 
 struct Policy {
-    china: Option<China>,
+    china: Option<Membership>,
     dns: Option<SocketAddr>,
     inner: Option<Arc<dyn AdaptiveRouter>>,
     stats: Arc<RouteStats>,
@@ -239,13 +347,11 @@ pub fn wrap(
     dns: Option<SocketAddr>,
     inner: Option<Arc<dyn AdaptiveRouter>>,
     use_geoip: bool,
+    database: Database,
     stats: Arc<RouteStats>,
 ) -> Result<Arc<dyn AdaptiveRouter>, String> {
     let china = if use_geoip {
-        let directory = crate::resources::active(&crate::resources::root()?)?;
-        let file = File::open(directory.join("geoip-only-cn-private.dat"))
-            .map_err(|_| "Missing geoip-only-cn-private.dat. Update routing databases first.")?;
-        Some(China::decode(BufReader::new(file))?)
+        Some(Membership::open(&crate::resources::root()?, database)?)
     } else {
         None
     };
@@ -265,6 +371,97 @@ mod tests {
     struct List {
         #[prost(message, repeated, tag = "1")]
         entry: Vec<Entry>,
+    }
+
+    // A synthetic MMDB with one 24-bit IPv4 node and two country records.
+    // No third-party geolocation database or network access is needed.
+    fn mmdb_fixture(ip_version: u8) -> Vec<u8> {
+        fn string(out: &mut Vec<u8>, value: &str) {
+            assert!(value.len() < 29);
+            out.push(0x40 | value.len() as u8);
+            out.extend_from_slice(value.as_bytes());
+        }
+        fn country(code: &str) -> Vec<u8> {
+            let mut out = vec![0xe1];
+            string(&mut out, "country");
+            out.push(0xe1);
+            string(&mut out, "iso_code");
+            string(&mut out, code);
+            out
+        }
+
+        let cn = country("CN");
+        let us = country("US");
+        let mut bytes = vec![0, 0, 17, 0, 0, (17 + cn.len()) as u8];
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend(cn);
+        bytes.extend(us);
+        bytes.extend_from_slice(b"\xab\xcd\xefMaxMind.com");
+        bytes.push(0xe9);
+        for (key, value) in [
+            ("binary_format_major_version", 2),
+            ("binary_format_minor_version", 0),
+            ("ip_version", ip_version),
+            ("record_size", 24),
+        ] {
+            string(&mut bytes, key);
+            bytes.extend_from_slice(&[0xa1, value]);
+        }
+        string(&mut bytes, "node_count");
+        bytes.extend_from_slice(&[0xc1, 1]);
+        string(&mut bytes, "build_epoch");
+        bytes.extend_from_slice(&[1, 2, 1]);
+        string(&mut bytes, "database_type");
+        string(&mut bytes, "GeoLite2-Country");
+        string(&mut bytes, "languages");
+        bytes.extend_from_slice(&[1, 4]);
+        string(&mut bytes, "en");
+        string(&mut bytes, "description");
+        bytes.push(0xe1);
+        string(&mut bytes, "en");
+        string(&mut bytes, "Synthetic country fixture");
+        bytes
+    }
+
+    #[test]
+    fn mmdb_country_lookup_and_invalid_database() {
+        let mmdb = Mmdb::decode(mmdb_fixture(4)).unwrap();
+        assert!(mmdb.matches("1.2.3.4".parse().unwrap()));
+        assert!(!mmdb.matches("192.0.2.1".parse().unwrap()));
+        assert!(!mmdb.matches("2001:db8::1".parse().unwrap()));
+        assert!(Mmdb::decode(b"not an MMDB".to_vec()).is_err());
+        let ipv6 = Mmdb::decode(mmdb_fixture(6)).unwrap();
+        assert!(ipv6.matches("2001:db8::1".parse().unwrap()));
+        assert!(!ipv6.matches("c000::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn both_dat_and_mmdb_must_authorize_direct() {
+        let dat = China {
+            v4: vec![(0x01000000, 0x01ffffff), (0xc0000200, 0xc00002ff)],
+            v6: Vec::new(),
+        };
+        let membership = Membership {
+            dat: Some(dat),
+            mmdb: Some(Mmdb::decode(mmdb_fixture(4)).unwrap()),
+        };
+        assert!(membership.matches("1.2.3.4".parse().unwrap()));
+        assert!(!membership.matches("2.2.3.4".parse().unwrap()));
+        assert!(!membership.matches("192.0.2.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn mmdb_only_loads_independently_of_dat_resources() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Membership::open(root.path(), Database::Mmdb).is_err());
+        std::fs::write(root.path().join(MMDB_NAME), mmdb_fixture(4)).unwrap();
+        assert!(Membership::open(root.path(), Database::Mmdb).is_ok());
+        assert!(Membership::open(root.path(), Database::Dat).is_err());
+        assert!(Membership::open(root.path(), Database::Both).is_err());
+        let staged = crate::resources::stage(root.path()).unwrap();
+        crate::resources::write(staged.path(), "geosite.dat", b"fixture").unwrap();
+        crate::resources::activate(root.path(), staged).unwrap();
+        assert!(Membership::open(root.path(), Database::Mmdb).is_ok());
     }
 
     #[test]

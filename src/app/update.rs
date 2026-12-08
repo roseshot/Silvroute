@@ -274,6 +274,12 @@ impl App {
                     "Direct domain GeoIP option updated. Update routing databases if needed.",
                 );
             }
+            Message::GeoipDatabase(database) if self.editable() => {
+                self.proxies.routing.geoip_database = database;
+                self.changed(
+                    "GeoIP database format updated. Install selected resources before connecting.",
+                );
+            }
             Message::TunOutboundInterface(value) if self.editable() => {
                 self.proxies.tun.outbound_interface = value;
             }

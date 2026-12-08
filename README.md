@@ -22,7 +22,7 @@ server deployment tools.
 
 - **System tunnel:** automatic IPv4 TUN capture, opt-in IPv6, physical egress selection, generation-owned routes and DNS, and network-change recovery.
 - **Encrypted transport:** standard AEAD and AEAD-2022 through official public APIs; no external `sslocal` process.
-- **Routing:** GeoSite domain rules, optional Direct-domain GeoIP CN filtering, explicit Direct/Proxy selection and experimental adaptive TCP routing.
+- **Routing:** GeoSite domain rules, optional Direct-domain GeoIP CN filtering (DAT, MMDB or both), explicit Direct/Proxy selection and experimental adaptive TCP routing.
 - **DNS:** independent Direct and Proxy resolvers and ECS, CNAME validation, TTL-aware caching and same-source retries. Captured TUN port 53 uses the shared DNS relay even when the optional loopback DNS listener is disabled.
 - **Local proxies:** optional HTTP/CONNECT and SOCKS5 TCP/UDP with loopback-only binding and optional authentication.
 - **Profiles:** manual configuration, batch SIP002 imports, HTTPS SIP008 subscriptions, export and encrypted connectivity tests for non-plugin profiles.
@@ -163,7 +163,7 @@ egress remain unfinished.
 ## Routing and security boundaries
 
 - Routing selects Direct or Proxy before DNS resolution; no cross-source DNS fallback is used.
-- GeoIP CN filtering applies to eligible Direct-domain targets, not arbitrary IP-only destinations. Routing databases are verified and activated atomically.
+- GeoIP CN filtering applies to eligible Direct-domain targets, not arbitrary IP-only destinations. Downloaded DAT routing databases are verified and activated atomically. Optional local MMDB files are independently validated.
 - Adaptive routing is experimental and opt-in; unknown destinations remain proxied unless explicitly authorized for Direct exploration.
 - TUN capture is not a universal leak-prevention guarantee. More-specific routes, OS DNS selection and application-controlled DNS can behave independently.
 - Linux Kill Switch is optional and may leave its owned nftables table installed after a crash. Follow the [recovery instructions](docs/networking.md#linux-kill-switch-opt-in).

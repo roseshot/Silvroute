@@ -12,6 +12,8 @@ start_proxy_on_login = false
 enabled = false
 default = "proxy"
 direct_geoip = false
+# DAT remains the default. Use mmdb or both with resources/geoip.mmdb.
+geoip_database = "dat"
 direct = ["geosite:cn"]
 proxy = []
 

@@ -35,6 +35,7 @@ pub enum Message {
     RulesUpdated(Result<(), String>),
     RoutingEnabled(bool),
     DirectGeoip(bool),
+    GeoipDatabase(crate::geoip::Database),
     #[cfg(windows)]
     SystemProxy(bool),
     #[cfg(windows)]

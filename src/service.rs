@@ -189,6 +189,7 @@ impl Worker {
                                     endpoint,
                                     router,
                                     policy.direct_geoip,
+                                    policy.geoip_database,
                                     stats.clone(),
                                 )?)
                             } else {

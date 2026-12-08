@@ -20,6 +20,16 @@ impl App {
         } else {
             text(format!("Default route: {}", self.proxies.routing.default)).into()
         };
+        let database: Element<'_, Message> = if editable {
+            pick_list(
+                crate::geoip::Database::ALL,
+                Some(self.proxies.routing.geoip_database),
+                Message::GeoipDatabase,
+            )
+            .into()
+        } else {
+            text(format!("GeoIP database: {}", self.proxies.routing.geoip_database)).into()
+        };
         let routing_controls = column![
             text("Routing policy").size(22),
             row![
@@ -44,7 +54,9 @@ impl App {
             .on_press_maybe(
                 editable.then_some(Message::DirectGeoip(!self.proxies.routing.direct_geoip))
             ),
+            database,
             text("Direct DNS first; CN IP direct, other public IP proxy.").size(13),
+            text("MMDB: resources/geoip.mmdb (local file).").size(13),
             text("Direct GeoSite categories"),
             text_input("geosite:cn", &self.direct_rules)
                 .on_input_maybe(editable.then_some(Message::DirectRules)),

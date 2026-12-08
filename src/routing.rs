@@ -69,6 +69,8 @@ pub struct Policy {
     pub proxy: Vec<String>,
     #[serde(default)]
     pub direct_geoip: bool,
+    #[serde(default)]
+    pub geoip_database: crate::geoip::Database,
     pub adaptive: crate::adaptive::Settings,
 }
 
@@ -80,6 +82,7 @@ impl Default for Policy {
             direct: Vec::new(),
             proxy: Vec::new(),
             direct_geoip: false,
+            geoip_database: crate::geoip::Database::Dat,
             adaptive: crate::adaptive::Settings::default(),
         }
     }
