@@ -235,6 +235,7 @@ pub fn validate_data(bytes: &[u8]) -> Result<(), String> {
 }
 
 struct Policy {
+    intelligence: Option<crate::intelligence::Intelligence>,
     china: Option<Membership>,
     dns: Option<SocketAddr>,
     inner: Option<Arc<dyn AdaptiveRouter>>,
@@ -270,6 +271,28 @@ impl AdaptiveRouter for Policy {
 
     fn explicit_direct_ip_bypassed(&self, ip: IpAddr) -> bool {
         self.china.as_ref().is_none_or(|china| china.matches(ip))
+    }
+
+    fn corporate_enabled(&self) -> bool {
+        self.intelligence.is_some()
+    }
+
+    fn corporate_domain_direct(&self, host: &str) -> bool {
+        self.intelligence.as_ref().is_some_and(|intel| intel.domain_direct(host))
+    }
+
+    fn corporate_domain_seed(&self, host: &str) -> bool {
+        self.intelligence.as_ref().is_some_and(|intel| intel.domain_seed(host))
+    }
+
+    fn corporate_ip_direct(&self, ip: IpAddr) -> bool {
+        self.intelligence.as_ref().is_some_and(|intel| intel.ip_matches(ip))
+    }
+
+    fn observe_corporate_dns(&self, host: &str, aliases: &[String], ips: &[IpAddr]) {
+        if let Some(intel) = &self.intelligence {
+            intel.observe(host, aliases, ips);
+        }
     }
 
     fn observe_route(&self, decision: RouteDecision) {
@@ -349,13 +372,20 @@ pub fn wrap(
     use_geoip: bool,
     database: Database,
     stats: Arc<RouteStats>,
+    corporate: bool,
 ) -> Result<Arc<dyn AdaptiveRouter>, String> {
     let china = if use_geoip {
         Some(Membership::open(&crate::resources::root()?, database)?)
     } else {
         None
     };
+    let intelligence = if corporate {
+        crate::intelligence::Intelligence::open(&crate::resources::root()?)?
+    } else {
+        None
+    };
     Ok(Arc::new(Policy {
+        intelligence,
         china,
         dns,
         inner,

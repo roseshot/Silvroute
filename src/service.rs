@@ -185,12 +185,15 @@ impl Worker {
                                     || !policy.direct.is_empty()
                                     || policy.default == crate::routing::DefaultRoute::Direct)
                                     .then_some(*direct);
+                                // The optional local corporate seed file is an explicit opt-in.
+                                let corporate = policy.default == crate::routing::DefaultRoute::Proxy;
                                 Some(crate::geoip::wrap(
-                                    endpoint,
+                                    endpoint.or(corporate.then_some(*direct)),
                                     router,
                                     policy.direct_geoip,
                                     policy.geoip_database,
                                     stats.clone(),
+                                    corporate,
                                 )?)
                             } else {
                                 router

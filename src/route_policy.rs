@@ -18,6 +18,7 @@ pub enum DecisionReason {
     DnsHistory,
     Cname,
     GeoIp,
+    Corporate,
 }
 
 /// A single decision carried into the connection path.
@@ -97,6 +98,25 @@ pub trait AdaptiveRouter: Send + Sync {
     fn direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> {
         None
     }
+
+    /// Opt-in, locally verified corporate/infrastructure attribution. Never performs DNS.
+    fn corporate_enabled(&self) -> bool {
+        false
+    }
+
+    fn corporate_domain_direct(&self, _host: &str) -> bool {
+        false
+    }
+
+    fn corporate_domain_seed(&self, _host: &str) -> bool {
+        false
+    }
+
+    fn corporate_ip_direct(&self, _ip: std::net::IpAddr) -> bool {
+        false
+    }
+
+    fn observe_corporate_dns(&self, _host: &str, _aliases: &[String], _ips: &[std::net::IpAddr]) {}
 
     /// Observe one selected transport egress, before attempting a connection.
     /// No target identity or application success is implied.

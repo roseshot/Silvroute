@@ -7,6 +7,7 @@ mod dns;
 mod dns_engine;
 mod downloads;
 mod generation;
+mod intelligence;
 mod geoip;
 mod inbound;
 #[cfg(windows)]

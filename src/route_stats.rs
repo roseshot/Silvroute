@@ -7,7 +7,7 @@ use crate::route_policy::{CandidateCacheEvent, DecisionReason, Route, RouteDecis
 #[derive(Default)]
 pub struct RouteStats {
     routes: [AtomicU64; 2],
-    reasons: [AtomicU64; 6],
+    reasons: [AtomicU64; 7],
     cache: [AtomicU64; 3],
     dns: [AtomicU64; 2],
     rejected: AtomicU64,
@@ -41,6 +41,7 @@ impl RouteStats {
             DecisionReason::DnsHistory => 3,
             DecisionReason::Cname => 4,
             DecisionReason::GeoIp => 5,
+            DecisionReason::Corporate => 6,
         };
         self.routes[route].fetch_add(1, Ordering::Relaxed);
         self.reasons[reason].fetch_add(1, Ordering::Relaxed);
@@ -76,7 +77,7 @@ impl RouteStats {
     pub fn summary(&self) -> String {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         format!(
-            "Routes (selected): direct {} / proxy {} | ACL {} default {} ML {} DNS history {} CNAME {} GeoIP {}\nDNS relay: direct {} / remote {} | candidate cache +hit {} -hit {} miss {} | rejected {}\nQUIC Initial packets: direct {} / proxy {} | visible SNI {} | host mismatches {}",
+            "Routes (selected): direct {} / proxy {} | ACL {} default {} ML {} DNS history {} CNAME {} GeoIP {} corporate {}\nDNS relay: direct {} / remote {} | candidate cache +hit {} -hit {} miss {} | rejected {}\nQUIC Initial packets: direct {} / proxy {} | visible SNI {} | host mismatches {}",
             read(&self.routes[0]),
             read(&self.routes[1]),
             read(&self.reasons[0]),
@@ -85,6 +86,7 @@ impl RouteStats {
             read(&self.reasons[3]),
             read(&self.reasons[4]),
             read(&self.reasons[5]),
+            read(&self.reasons[6]),
             read(&self.dns[0]),
             read(&self.dns[1]),
             read(&self.cache[0]),

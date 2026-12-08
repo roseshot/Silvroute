@@ -149,6 +149,20 @@ impl Engine {
         {
             return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
         }
+        if let Some(router) = &self.router
+            && router.corporate_enabled()
+        {
+            let direct = match target {
+                Address::DomainNameAddress(host, _) => router.corporate_domain_direct(host),
+                Address::SocketAddress(socket) => router.corporate_ip_direct(socket.ip()),
+            };
+            // A transport success predictor cannot establish corporate ownership.
+            return if direct {
+                RouteDecision::from_proxy(false, DecisionReason::Corporate)
+            } else {
+                self.default_decision()
+            };
+        }
         if tcp
             && let Some(direct) = self
                 .adaptive_router()
@@ -164,13 +178,31 @@ impl Engine {
             host.trim_end_matches('.').to_ascii_lowercase(),
             0,
         ))
-        .unwrap_or(!self.default_decision().is_direct())
+        .unwrap_or_else(|| {
+            if self.router.as_ref().is_some_and(|router| router.corporate_domain_direct(host)) {
+                false
+            } else {
+                !self.default_decision().is_direct()
+            }
+        })
     }
     pub(crate) async fn record_dns(&self, query: &Query, response: &Message, proxy: bool) {
         let Some(chain) = candidates::answer_chain(response, query, response.metadata.id) else {
             return;
         };
-        let proxy = proxy || chain.proxy_alias(self);
+        let alias_proxy = chain.proxy_alias(self);
+        let proxy = proxy || alias_proxy;
+        if let Some(router) = &self.router
+            && router.corporate_enabled()
+            && !alias_proxy
+            && self.explicit_proxy_rule(&Address::DomainNameAddress(query.name().to_ascii(), 0)).is_none()
+            && !chain.addresses.is_empty()
+            && chain.addresses.iter().all(|(ip, ttl)| *ttl != 0 && candidates::public_candidate(*ip))
+        {
+            let aliases: Vec<_> = chain.aliases.iter().map(|name| name.to_ascii()).collect();
+            let ips: Vec<_> = chain.addresses.iter().map(|(ip, _)| *ip).collect();
+            router.observe_corporate_dns(&query.name().to_ascii(), &aliases, &ips);
+        }
         let now = Instant::now();
         let mut cache = self.provenance.lock().await;
         for (ip, ttl) in chain.addresses {
@@ -190,6 +222,7 @@ impl Engine {
         if decision.is_direct() && matches!(target, Address::DomainNameAddress(..)) {
             let adaptive = decision.reason == DecisionReason::Adaptive;
             let explicit = decision.reason == DecisionReason::ExplicitRule;
+            let corporate = decision.reason == DecisionReason::Corporate;
             let endpoint = if adaptive {
                 self.adaptive_router()
                     .and_then(|router| router.direct_dns_endpoint())
@@ -204,7 +237,7 @@ impl Engine {
                     .router
                     .as_ref()
                     .is_some_and(|router| !router.explicit_direct_allows_local());
-            let allow_local = !adaptive && !geo_gate;
+            let allow_local = !adaptive && !geo_gate && !corporate;
             let result = match endpoint {
                 Some(endpoint) => {
                     self.candidates
@@ -228,10 +261,17 @@ impl Engine {
                     .iter()
                     .copied()
                     .filter(|candidate| {
-                        !geo_gate
+                        (!geo_gate
                             || self.router.as_ref().is_some_and(|router| {
                                 router.explicit_direct_ip_bypassed(candidate.ip())
-                            })
+                            }))
+                            && (!corporate || self.router.as_ref().is_some_and(|router| {
+                                let seed = match target {
+                                    Address::DomainNameAddress(host, _) => router.corporate_domain_seed(host),
+                                    _ => false,
+                                };
+                                seed || router.corporate_ip_direct(candidate.ip())
+                            }))
                     })
                     .collect()
             };
@@ -241,6 +281,8 @@ impl Engine {
                     true,
                     if resolved.proxy_alias {
                         DecisionReason::Cname
+                    } else if corporate {
+                        DecisionReason::Corporate
                     } else {
                         DecisionReason::GeoIp
                     },

@@ -42,7 +42,7 @@ pub(crate) struct ResolvedCandidates {
 
 pub(crate) struct AnswerChain {
     pub(crate) addresses: Vec<(IpAddr, u32)>,
-    aliases: Vec<Name>,
+    pub(crate) aliases: Vec<Name>,
     alias_ttl: u32,
 }
 
@@ -477,7 +477,7 @@ fn ordinary_candidate(ip: IpAddr) -> bool {
     }
 }
 
-fn public_candidate(ip: IpAddr) -> bool {
+pub(crate) fn public_candidate(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, _, _] = ip.octets();
