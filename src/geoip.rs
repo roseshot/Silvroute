@@ -378,6 +378,24 @@ impl AdaptiveRouter for Policy {
             .is_some_and(|intel| intel.domain_direct(host))
     }
 
+    fn corporate_access_due(&self, host: &str) -> bool {
+        self.intelligence
+            .as_ref()
+            .is_some_and(|intel| intel.access_due(host))
+    }
+
+    fn observe_corporate_access(&self, host: &str) {
+        if let Some(intel) = &self.intelligence {
+            intel.touch(host);
+        }
+    }
+
+    fn prune_corporate_history(&self) {
+        if let Some(intel) = &self.intelligence {
+            intel.prune();
+        }
+    }
+
     fn corporate_ip_direct(&self, ip: IpAddr) -> bool {
         self.intelligence
             .as_ref()
@@ -582,7 +600,11 @@ mod tests {
         string(&mut bytes, "database_type");
         string(
             &mut bytes,
-            if asn { "GeoLite2-ASN" } else { "GeoLite2-Country" },
+            if asn {
+                "GeoLite2-ASN"
+            } else {
+                "GeoLite2-Country"
+            },
         );
         string(&mut bytes, "languages");
         bytes.extend_from_slice(&[1, 4]);

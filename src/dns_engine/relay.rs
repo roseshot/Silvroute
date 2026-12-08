@@ -99,6 +99,16 @@ impl Relay {
                 }
             }
         });
+        let weak = Arc::downgrade(&relay);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+                let Some(relay) = weak.upgrade() else {
+                    return;
+                };
+                relay.outbound.engine.prune_corporate_history().await;
+            }
+        });
         relay
     }
 
@@ -241,6 +251,12 @@ impl Relay {
             return response;
         }
         let query = &request.queries[0];
+        if query.query_class() == DNSClass::IN && query.query_type() != RecordType::PTR {
+            self.outbound
+                .engine
+                .record_corporate_access(&query.name().to_ascii())
+                .await;
+        }
         let proxy = self.proxy(query);
         self.outbound.engine.observe_dns_source(proxy);
         let result = if proxy {

@@ -12,6 +12,8 @@ use std::{
 };
 
 const FRESH_SECS: u64 = 30 * 24 * 60 * 60;
+const RETENTION_SECS: u64 = 90 * 24 * 60 * 60;
+const ACCESS_BUCKET_SECS: u64 = 60 * 60;
 const SEEDS: &str = "corporate-intelligence.json";
 const JOURNAL: &str = "corporate-attribution.jsonl";
 
@@ -179,6 +181,59 @@ struct Event {
     observation: Observation,
 }
 
+// Legacy observation lines are unchanged. Small access-only records track
+// activity independently of evidence freshness and investigation results.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum JournalEntry {
+    Observation(Event),
+    Access { domain: String, last_access_at: u64 },
+}
+
+impl JournalEntry {
+    fn domain(&self) -> &str {
+        match self {
+            Self::Observation(event) => &event.domain,
+            Self::Access { domain, .. } => domain,
+        }
+    }
+}
+
+fn read_entry(line: &str) -> Result<JournalEntry, String> {
+    let entry: JournalEntry = serde_json::from_str(line)
+        .map_err(|_| "Invalid corporate attribution journal; preserve it for recovery.")?;
+    if host(entry.domain()).as_deref() != Some(entry.domain()) {
+        return Err("Invalid corporate attribution journal domain.".into());
+    }
+    Ok(entry)
+}
+
+fn expired_access(last: u64, time: u64) -> bool {
+    time.checked_sub(last)
+        .is_some_and(|age| age >= RETENTION_SECS)
+}
+
+// Round upward, not downward: crash/restart must never delete a domain
+// before 90 full days of inactivity. At most one durable touch per hour.
+fn access_bucket(time: u64) -> u64 {
+    time.saturating_add(ACCESS_BUCKET_SECS - 1) / ACCESS_BUCKET_SECS * ACCESS_BUCKET_SECS
+}
+
+fn append_entry(path: &Path, entry: &impl Serialize) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(&bytes)?;
+    file.sync_data()
+}
+
 // The resource key is independently verified against the current seed set.
 // Merely observing a corporate domain at an IP cannot verify that IP.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -238,7 +293,7 @@ impl PublicSuffixes {
     }
 
     fn root<'a>(&self, domain: &'a str) -> &'a str {
-        let mut previous = 0;
+        let mut previous: usize = 0;
         let mut root = domain;
         let mut found = false;
         // Iterate longest suffix to shortest. The first matching exception
@@ -335,6 +390,7 @@ struct History {
     infrastructure: HashMap<InfrastructureKey, ResourceDomains>,
     roots: HashMap<Arc<str>, RootPolicy>,
     observations: HashMap<Arc<str>, Observation>,
+    last_access: HashMap<Arc<str>, u64>,
 }
 
 impl History {
@@ -512,13 +568,22 @@ pub(crate) struct Intelligence {
 impl Intelligence {
     #[cfg(test)]
     pub(crate) fn open(root: &Path) -> Result<Option<Self>, String> {
-        Self::open_with_geoip(root, crate::geoip::Database::default(), None)
+        Self::open_at(root, crate::geoip::Database::default(), None, 0)
     }
 
     pub(crate) fn open_with_geoip(
         root: &Path,
         database: crate::geoip::Database,
         existing: Option<Arc<crate::geoip::Membership>>,
+    ) -> Result<Option<Self>, String> {
+        Self::open_at(root, database, existing, now())
+    }
+
+    fn open_at(
+        root: &Path,
+        database: crate::geoip::Database,
+        existing: Option<Arc<crate::geoip::Membership>>,
+        time: u64,
     ) -> Result<Option<Self>, String> {
         let file = match File::open(root.join(SEEDS)) {
             Ok(file) => file,
@@ -561,17 +626,25 @@ impl Intelligence {
         prefixes.finish();
         let journal = root.join(JOURNAL);
         let mut history = HashMap::new();
+        let mut access: HashMap<String, u64> = HashMap::new();
         match File::open(&journal) {
             Ok(file) => {
                 for line in BufReader::new(file).lines() {
                     let line = line.map_err(|_| "Unable to read corporate attribution journal.")?;
-                    let event: Event = serde_json::from_str(&line).map_err(
-                        |_| "Invalid corporate attribution journal; preserve it for recovery.",
-                    )?;
-                    if host(&event.domain).as_deref() != Some(event.domain.as_str()) {
-                        return Err("Invalid corporate attribution journal domain.".into());
+                    match read_entry(&line)? {
+                        JournalEntry::Observation(event) => {
+                            let last = access.entry(event.domain.clone()).or_default();
+                            *last = (*last).max(event.observation.verified_at);
+                            history.insert(event.domain, event.observation);
+                        }
+                        JournalEntry::Access {
+                            domain,
+                            last_access_at,
+                        } => {
+                            let last = access.entry(domain).or_default();
+                            *last = (*last).max(last_access_at);
+                        }
                     }
-                    history.insert(event.domain, event.observation);
                 }
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -594,6 +667,8 @@ impl Intelligence {
         let _ = root_domain("example.com");
         let mut indexes = History::default();
         for (domain, observation) in history {
+            let last = access.remove(&domain).unwrap_or(observation.verified_at);
+            indexes.last_access.insert(Arc::from(domain.as_str()), last);
             intel.install_observation(
                 &mut indexes,
                 Event {
@@ -602,6 +677,7 @@ impl Intelligence {
                 },
             );
         }
+        intel.prune_locked(&mut indexes, time)?;
         intel.history = Mutex::new(indexes);
         Ok(Some(intel))
     }
@@ -610,6 +686,8 @@ impl Intelligence {
         let domain: Arc<str> = event.domain.into();
         history.remove(&domain);
         let observation = event.observation;
+        let last = history.last_access.entry(domain.clone()).or_default();
+        *last = (*last).max(observation.verified_at);
         for (ips, aliases, verified_at) in observation.families() {
             let family = family_index(ips);
             for key in InfrastructureKey::from_answer(ips, aliases) {
@@ -645,6 +723,106 @@ impl Intelligence {
         group.members.insert(domain.clone(), timestamps);
         group.rebuild(root);
         history.observations.insert(domain, observation);
+    }
+
+    // Prune all events of each expired name, not just its latest observation.
+    // The replacement is atomic; never discard the in-memory entry until
+    // the new journal is durable. Shared resources and static seeds survive.
+    fn prune_locked(&self, history: &mut History, time: u64) -> Result<usize, String> {
+        let expired: HashSet<_> = history
+            .last_access
+            .iter()
+            .filter(|(_, last)| expired_access(**last, time))
+            .map(|(domain, _)| domain.clone())
+            .collect();
+        if expired.is_empty() {
+            return Ok(0);
+        }
+        let parent = self.journal.parent().ok_or("Invalid journal location.")?;
+        let mut replacement = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|_| "Unable to stage corporate journal cleanup.")?;
+        let file = File::open(&self.journal).map_err(|_| "Unable to open corporate journal.")?;
+        for line in BufReader::new(file).lines() {
+            let line = line.map_err(|_| "Unable to read corporate journal during cleanup.")?;
+            let entry = read_entry(&line)?;
+            if !expired.contains(entry.domain()) {
+                replacement
+                    .write_all(line.as_bytes())
+                    .and_then(|()| replacement.write_all(b"\n"))
+                    .map_err(|_| "Unable to write corporate journal cleanup.")?;
+            }
+        }
+        replacement
+            .as_file()
+            .sync_all()
+            .map_err(|_| "Unable to sync corporate journal cleanup.")?;
+        replacement
+            .persist(&self.journal)
+            .map_err(|_| "Unable to replace corporate journal.")?;
+        for domain in &expired {
+            history.remove(domain);
+            history.last_access.remove(domain);
+        }
+        Ok(expired.len())
+    }
+
+    pub(crate) fn prune(&self) {
+        if let Ok(mut history) = self.history.lock()
+            && let Err(error) = self.prune_locked(&mut history, now())
+        {
+            eprintln!("{error}");
+        }
+    }
+
+    pub(crate) fn access_due(&self, domain: &str) -> bool {
+        let Some(domain) = host(domain) else {
+            return false;
+        };
+        let Ok(history) = self.history.try_lock() else {
+            return true;
+        };
+        history
+            .last_access
+            .get(domain.as_str())
+            .is_some_and(|&last| last < access_bucket(now()))
+    }
+
+    fn touch_at(&self, domain: &str, time: u64) {
+        let Some(domain) = host(domain) else {
+            return;
+        };
+        let Ok(mut history) = self.history.lock() else {
+            return;
+        };
+        let Some(&last) = history.last_access.get(domain.as_str()) else {
+            return;
+        };
+        if expired_access(last, time) {
+            // A new visit after the retention deadline must start from
+            // scratch. Do not revive the expired historical journal.
+            if let Err(error) = self.prune_locked(&mut history, time) {
+                eprintln!("{error}");
+            }
+            return;
+        }
+        let bucket = access_bucket(time);
+        if last >= bucket {
+            return;
+        }
+        let event = JournalEntry::Access {
+            domain: domain.clone(),
+            last_access_at: bucket,
+        };
+        if append_entry(&self.journal, &event).is_ok() {
+            history.last_access.insert(Arc::from(domain), bucket);
+        } else {
+            // Leave the durable timestamp unchanged and retry on the next visit.
+            eprintln!("Unable to persist corporate access time.");
+        }
+    }
+
+    pub(crate) fn touch(&self, domain: &str) {
+        self.touch_at(domain, now());
     }
 
     pub(crate) fn domain_seed(&self, domain: &str) -> bool {
@@ -749,6 +927,15 @@ impl Intelligence {
         let Ok(mut history) = self.history.lock() else {
             return;
         };
+        if history
+            .last_access
+            .get(domain.as_str())
+            .is_some_and(|&last| expired_access(last, time))
+            && let Err(error) = self.prune_locked(&mut history, time)
+        {
+            eprintln!("{error}");
+            return;
+        }
         let old = history.observations.get(domain.as_str());
         let same_family = |addresses: &[IpAddr]| {
             addresses
@@ -859,23 +1046,7 @@ impl Intelligence {
     }
 
     fn persist(&self, history: &mut History, event: Event) {
-        // No expiry deletion and no raw-query stream: append only when evidence
-        // changes or a stale record is refreshed. Fail closed on storage error.
-        let written = (|| -> std::io::Result<()> {
-            let mut bytes = serde_json::to_vec(&event).map_err(std::io::Error::other)?;
-            bytes.push(b'\n');
-            let mut options = OpenOptions::new();
-            options.create(true).append(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&self.journal)?;
-            file.write_all(&bytes)?;
-            file.sync_data()
-        })();
-        if written.is_ok() {
+        if append_entry(&self.journal, &event).is_ok() {
             self.install_observation(history, event);
         } else {
             history.remove(&event.domain);
@@ -1063,6 +1234,90 @@ mod tests {
         assert!(!intel.domain_direct_at("foreign.example.com", 31));
         assert!(intel.domain_direct_at("media.example.com", 31));
         assert!(!intel.domain_direct_at("unrelated.com", 31));
+    }
+
+    #[test]
+    fn retention_prunes_all_expired_events_but_keeps_shared_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SEEDS),
+            r#"{"prefixes":["8.8.8.0/24"]}"#,
+        )
+        .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "8.8.8.42".parse().unwrap();
+        let day = 24 * 60 * 60;
+        intel.observe_at("old.example.com", &[], &[ip], day);
+        intel.observe_at("old.example.com", &[], &[ip], 31 * day);
+        intel.observe_at("active.example.com", &[], &[ip], day);
+        // Access refreshes retention, not the 30-day evidence timestamp.
+        intel.touch_at("active.example.com", 89 * day);
+        assert!(!intel.domain_direct_at("active.example.com", 89 * day));
+        {
+            let mut history = intel.history.lock().unwrap();
+            assert_eq!(intel.prune_locked(&mut history, 121 * day - 1).unwrap(), 0);
+            assert_eq!(intel.prune_locked(&mut history, 121 * day).unwrap(), 1);
+            assert!(!history.observations.contains_key("old.example.com"));
+            assert!(!history.last_access.contains_key("old.example.com"));
+            let group = &history.infrastructure[&InfrastructureKey::Ip(ip)];
+            assert_eq!(group.domains.len(), 1);
+            assert!(group.domains.contains_key("active.example.com"));
+        }
+        let log = std::fs::read_to_string(dir.path().join(JOURNAL)).unwrap();
+        assert!(!log.contains("old.example.com"));
+        assert!(log.contains("active.example.com"));
+        drop(intel);
+        let intel = Intelligence::open_at(
+            dir.path(),
+            crate::geoip::Database::default(),
+            None,
+            179 * day,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(intel.history.lock().unwrap().observations.is_empty());
+        assert!(
+            std::fs::read_to_string(dir.path().join(JOURNAL))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(intel.ip_matches(ip));
+    }
+
+    #[test]
+    fn access_bucket_never_expires_a_recent_visit_early() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SEEDS), "{}").unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "8.8.8.42".parse().unwrap();
+        let domain = "example.com";
+        intel.observe_at(domain, &[], &[ip], 1);
+        intel.touch_at(domain, 2);
+        intel.touch_at(domain, 3);
+        let log = std::fs::read_to_string(dir.path().join(JOURNAL)).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.contains("last_access_at"));
+        drop(intel);
+        let intel = Intelligence::open_at(
+            dir.path(),
+            crate::geoip::Database::default(),
+            None,
+            RETENTION_SECS + 3,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            intel.history.lock().unwrap().last_access.contains_key(domain)
+        );
+        intel.touch_at(domain, RETENTION_SECS + ACCESS_BUCKET_SECS);
+        assert!(
+            !intel.history.lock().unwrap().last_access.contains_key(domain)
+        );
+        assert!(
+            std::fs::read_to_string(dir.path().join(JOURNAL))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

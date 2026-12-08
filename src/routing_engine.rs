@@ -139,6 +139,9 @@ impl Engine {
         )
     }
     pub(crate) async fn decide(&self, target: &Address, tcp: bool) -> RouteDecision {
+        if let Address::DomainNameAddress(host, _) = target {
+            self.record_corporate_access(host).await;
+        }
         if let Some(proxy) = self.explicit_proxy_rule(target) {
             return RouteDecision::from_proxy(proxy, DecisionReason::ExplicitRule);
         }
@@ -209,6 +212,37 @@ impl Engine {
             return None;
         }
         self.router.as_ref()?.corporate_probe_score(host)
+    }
+
+    // Called only on actual application requests, not internal policy
+    // lookups, CNAME inspection or active intelligence queries.
+    pub(crate) async fn record_corporate_access(&self, host: &str) {
+        if let Some(router) = &self.router
+            && router.corporate_access_due(host)
+        {
+            let _guard = self.corporate_io.lock().await;
+            if router.corporate_access_due(host) {
+                let router = router.clone();
+                let host = host.to_owned();
+                let _ = tokio::task::spawn_blocking(move || {
+                    router.observe_corporate_access(&host);
+                })
+                .await;
+            }
+        }
+    }
+
+    pub(crate) async fn prune_corporate_history(&self) {
+        if let Some(router) = &self.router
+            && router.corporate_enabled()
+        {
+            let _guard = self.corporate_io.lock().await;
+            let router = router.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                router.prune_corporate_history();
+            })
+            .await;
+        }
     }
 
     pub(crate) async fn observe_corporate_ns(&self, host: &str, nameservers: Vec<String>) {

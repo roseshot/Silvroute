@@ -118,8 +118,8 @@ A negative or unknown observed subdomain overrides inherited Direct.
 
 The hot lookup uses PSL suffix matching and root/member hash lookups,
 without IP lookup or ML. Updating a member rebuilds its group's projection.
-At 30 days evidence becomes stale without deletion. Historical events stay
-in the append-only journal; reconnect rebuilds policy from current databases.
+At 30 days evidence becomes stale without deletion. Historical events stay in the journal until the domain reaches the
+90-day inactivity limit; reconnect rebuilds policy from current databases.
 
 The current journal format remains compatible, and the latest per-domain
 observation is retained for ML triage and replay. The reverse index and policy
@@ -127,25 +127,43 @@ projection are in memory, not an independently persisted database. Shared
 domain names use reference-counted strings, but total memory still grows with
 the number of observed resource/domain edges.
 
-## Persistent knowledge
+## Persistent knowledge and retention
 
-Observations append to `resources/corporate-attribution.jsonl` only when
-evidence changes, a stale record refreshes or a completed investigation adds
-evidence. At 30 days evidence becomes stale, not deleted. Unknown results
-(including unresolved NS attempts) are cached for 30 days. A stale dynamic
-authorization cannot by itself authorize Direct: ordinary Proxy DNS can
-revalidate prefix/CNAME matches and a new NS investigation can refresh NS
-evidence. Permanent seed matches remain independent of the freshness clock.
-Removing seed evidence revokes dependent authorization on reconnect.
-Historical events remain. No raw per-query stream is saved.
+Evidence freshness and visit retention are independent. At 30 days evidence
+becomes stale, not deleted. A stale dynamic authorization cannot alone
+authorize Direct. Ordinary Proxy DNS or active evidence investigation can
+revalidate it, but an access-only event never refreshes evidence freshness.
 
-The journal contains sensitive domain and infrastructure history, is created
-with restrictive Unix permissions, and must be protected and used by a single
-writer. Durable appends are serialized through Tokio's blocking pool; the
-DNS response waits for persistence before publishing new learning. Concurrent
-lookups fail closed rather than waiting for a writer-held journal mutex.
-Large deployments still need audited recovery/compaction that preserves
-history. A corrupt journal fails startup rather than silently discarding it.
+After 90 days with no application DNS request or named connection for a
+learned FQDN, its observations, access records, root member/exception and
+IP/CNAME reverse-index edges are removed. Other members of a shared resource
+remain. Empty learned groups are removed; reviewed ASN, GeoIP and static
+domain/CNAME/prefix seeds are never aged out by this policy. A numeric
+connection cannot identify which of several domains was visited and does
+not refresh their retention. Internal DNS/NS investigations do not count.
+
+The journal `resources/corporate-attribution.jsonl` retains all observation
+history for active names. New access-only records have the format
+`{"domain":"example.com","last_access_at":1796774400}`. The stored access
+time is rounded UP to the next UTC hour and written at most once per hour
+per learned name. This avoids writing every packet or deleting too early
+after restart; the retention threshold may be reached up to an hour after
+the exact visit time. Existing journals are read without migration; their
+latest observed DNS time is used as the initial last-access estimate.
+
+Cleanup runs on startup, hourly while the relay is running, and before
+reviving a known expired name. It atomically rewrites the journal omitting
+all events for expired names, and removes their in-memory indexes only
+after the replacement succeeds. Hourly sweep scheduling adds up to one
+more hour of delay during normal operation. A new access after expiry
+starts learning again. This is normal file removal, not forensic erasure.
+
+The journal contains sensitive domains, is created with restrictive Unix
+permissions, and must be protected and used by a single writer. Durable
+writes and cleanup run on the blocking pool; lookup contention fails
+closed. A corrupt journal fails startup rather than silently discarding
+history. Disk errors can prevent durable tracking or cleanup and are
+reported; startup cleanup errors fail startup.
 
 ## Offline corporate graph and model
 

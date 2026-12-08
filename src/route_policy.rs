@@ -108,6 +108,14 @@ pub trait AdaptiveRouter: Send + Sync {
         false
     }
 
+    fn corporate_access_due(&self, _host: &str) -> bool {
+        false
+    }
+
+    fn observe_corporate_access(&self, _host: &str) {}
+
+    fn prune_corporate_history(&self) {}
+
     fn corporate_ip_direct(&self, _ip: std::net::IpAddr) -> bool {
         false
     }
