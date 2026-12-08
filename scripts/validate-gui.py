@@ -32,7 +32,7 @@ def main():
                 if process.poll() is not None:
                     raise RuntimeError("GUI exited before opening a window")
                 result = subprocess.run(
-                    ["xdotool", "search", "--onlyvisible", "--name", "^Silvroute$"],
+                    ["xdotool", "search", "--onlyvisible", "--name", "^shadowTUN$"],
                     capture_output=True, text=True, timeout=5,
                 )
                 if result.returncode == 0 and result.stdout.strip():
@@ -40,7 +40,7 @@ def main():
                     break
                 time.sleep(0.2)
             if not window:
-                raise RuntimeError("Silvroute window did not appear")
+                raise RuntimeError("shadowTUN window did not appear")
             time.sleep(1)
             # The sidebar uses fixed logical widths/heights; Xvfb runs at 96 DPI.
             # Capture a few representative views. This is a render smoke test,

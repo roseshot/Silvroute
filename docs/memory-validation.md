@@ -1,7 +1,7 @@
 # Windows client memory validation
 
 Approximately 32 MB of private committed memory in representative steady-state
-operation is a soft reference for the entire Silvroute process, not a runtime
+operation is a soft reference for the entire shadowTUN process, not a runtime
 limit or release criterion. Record actual samples, not model-size estimates.
 Working set and transient peaks are reported separately. Investigate sustained
 growth and regressions when useful.

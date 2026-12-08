@@ -45,7 +45,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     };
     // Do not overwrite or remove a registration owned by a different executable copy.
     if existing.as_ref().is_some_and(|value| value != &command) {
-        return Err("A different Silvroute startup entry already exists.".into());
+        return Err("A different shadowTUN startup entry already exists.".into());
     }
     if enabled {
         key.set_value(VALUE, &command)

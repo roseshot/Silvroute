@@ -78,7 +78,7 @@ impl App {
                 text("Application").size(20),
                 button("Hide to tray").on_press_maybe((self.has_tray() && !self.quitting).then_some(Message::Hide)),
                 button("Quit").on_press(Message::Quit),
-                text(concat!("Silvroute ", env!("CARGO_PKG_VERSION"), " · Iced / tiny-skia")).size(13),
+                text(concat!("shadowTUN ", env!("CARGO_PKG_VERSION"), " · Iced / tiny-skia")).size(13),
             ].spacing(10)),
         ].spacing(14).width(Fill).into()
     }

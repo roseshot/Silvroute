@@ -1,18 +1,20 @@
-# Silvroute V1
+# shadowTUN
+
+**Shadow TCP/UDP Network Client**
 
 A TUN-first, cross-platform Shadowsocks desktop client written in Rust.
 
-Silvroute combines native system tunneling, explicit and adaptive split routing,
+shadowTUN combines native system tunneling, explicit and adaptive split routing,
 independent DNS policy and optional local proxies with an
 [Iced](https://github.com/iced-rs/iced) desktop interface. Encrypted transport
 uses the unmodified official [Shadowsocks-Rust](https://github.com/shadowsocks/shadowsocks-rust)
 libraries.
 
-**V1 is in development.** Silvroute is client-only: it connects to independently
+**V1 is in development.** shadowTUN is client-only: it connects to independently
 operated Shadowsocks endpoints. It does not implement or distribute servers or
 server deployment tools.
 
-[Downloads](https://github.com/roseshot/Silvroute/releases) ·
+[Downloads](https://github.com/roseshot/shadowTUN/releases) ·
 [Getting started](#getting-started) · [Protocol support](#protocol-support) ·
 [Documentation](#documentation) · [Roadmap](ROADMAP.md)
 
@@ -76,7 +78,7 @@ method, plugin and ingress.
 
 ### Obtain the client
 
-Use [GitHub Releases](https://github.com/roseshot/Silvroute/releases) when a
+Use [GitHub Releases](https://github.com/roseshot/shadowTUN/releases) when a
 reviewed release is available, or [build from source](#build-from-source).
 The release workflow prepares portable client archives:
 
@@ -123,13 +125,17 @@ Local readiness does not prove remote connectivity or credential validity.
 
 ## Configuration
 
-Silvroute stores its single application configuration in `config.toml` beside
+The project was renamed from Silvroute to shadowTUN. Existing executable names,
+release archive names, configuration format and OS resource identifiers are
+unchanged by the repository rename.
+
+shadowTUN stores its single application configuration in `config.toml` beside
 the executable. Copy [config.example.toml](config.example.toml) or select
 **Settings → Save configuration** to enable auto-save. Stop the worker before
 editing configuration or refreshing resources.
 
 ```text
-Silvroute/
+shadowTUN/
   silvroute.exe or silvroute
   config.toml
   resources/

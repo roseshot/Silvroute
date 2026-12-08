@@ -1,6 +1,6 @@
 # Configuration and desktop guide
 
-[Back to Silvroute](../README.md) · [Networking](networking.md) · [Roadmap](../ROADMAP.md)
+[Back to shadowTUN](../README.md) · [Networking](networking.md) · [Roadmap](../ROADMAP.md)
 
 This guide describes the current client configuration and desktop behavior. Features still undergoing validation are identified in the README and roadmap.
 
@@ -29,7 +29,7 @@ See the [quick start](../README.md#getting-started) and the
 The only application configuration is config.toml beside the executable. Copy [config.example.toml](../config.example.toml) or select **Save configuration** in the UI to create it and enable auto-save. Existing configuration is loaded at startup. **Delete saved configuration** removes the file and disables auto-save without clearing the in-memory list. Unapplied editor changes are discarded when changing selection. Manual edits require loading the configuration again or restarting the application.
 
 ```text
-Silvroute/
+shadowTUN/
   silvroute.exe (Windows) or silvroute (Linux/macOS)
   config.toml
   resources/
@@ -43,14 +43,14 @@ IDs are unique within the list and selection is independent of order. All proxie
 ## Client transport plugins (initial support)
 
 SIP003 plugin metadata from SIP002 URLs and SIP008 subscriptions is retained,
-but importing a node never authorizes executing a program. Silvroute delegates
+but importing a node never authorizes executing a program. shadowTUN delegates
 client plugin startup and transport selection to the unmodified official
 Shadowsocks-Rust client balancer. No server plugin, server deployment, plugin
 downloader or bundled plugin is provided.
 
 For initial support, disable TUN and its Kill Switch, enable the local proxy
 listeners, and use a numeric Shadowsocks server address. Save the profile,
-then edit its plugin table in config.toml while Silvroute is stopped. For example:
+then edit its plugin table in config.toml while shadowTUN is stopped. For example:
 
 ```toml
 [proxies.plugin]
@@ -83,7 +83,7 @@ Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTT
 
 ## Local HTTP/SOCKS5 listeners and authentication
 
-Set the SOCKS5 and HTTP ports to the same value for a single mixed TCP listener; different values retain the separate HTTP listener. The Silvroute-owned mixed TCP listener dispatches SOCKS5 and HTTP directly, with an optional dedicated HTTP listener when ports differ. Both bind to loopback. SOCKS5 UDP relay endpoints are allocated by UDP ASSOCIATE, not exposed as a shared unauthenticated UDP listener.
+Set the SOCKS5 and HTTP ports to the same value for a single mixed TCP listener; different values retain the separate HTTP listener. The shadowTUN-owned mixed TCP listener dispatches SOCKS5 and HTTP directly, with an optional dedicated HTTP listener when ports differ. Both bind to loopback. SOCKS5 UDP relay endpoints are allocated by UDP ASSOCIATE, not exposed as a shared unauthenticated UDP listener.
 
 Configure the same optional local username/password for HTTP Basic and SOCKS5 RFC 1929 under Local listeners. Apply while stopped, then save the configuration. The credentials are independent of the remote Shadowsocks password and are not included in exported node URLs. In TOML:
 
@@ -97,7 +97,7 @@ Both empty disables authentication. Both populated requires authentication for b
 
 ## Windows system proxy
 
-Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while Silvroute owns the proxy. A global mutex prevents competing Silvroute instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart Silvroute after an unexpected exit to recover the original settings, provided the current settings still match the values Silvroute applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
+Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while shadowTUN owns the proxy. A global mutex prevents competing shadowTUN instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart shadowTUN after an unexpected exit to recover the original settings, provided the current settings still match the values shadowTUN applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
 
 ## Startup and traffic
 
@@ -107,8 +107,8 @@ The traffic display uses the upstream shared transport counters. It shows upload
 
 ## Application instance
 
-Only one Silvroute instance may run per interactive Windows session. A second launch displays a native message directing the user to the existing tray instance. The mutex is held for the GUI lifetime and is released by Windows after process termination. This does not replace the separate system proxy recovery lock.
+Only one shadowTUN instance may run per interactive Windows session. A second launch displays a native message directing the user to the existing tray instance. The mutex is held for the GUI lifetime and is released by Windows after process termination. This does not replace the separate system proxy recovery lock.
 
 ## Desktop interface
 
-Silvroute uses native Iced with the tiny-skia software renderer. The seven-page desktop shell separates Overview, Profiles, Routing, DNS, Network, Diagnostics and Settings. Overview presents the generation's actual bound tunnel address plan, device MTU and physical interface; manual IPv6 configuration is explicitly unverified. Transport counters are sampled at one second intervals and retain at most 60 rate samples. They measure proxy transport, not all host traffic. The session notice history is bounded to 64 entries and is not persisted. System, Light and Dark appearance choices apply to the current GUI session. Connecting remains independent of page navigation and appearance changes. No WebView or GPU backend is added.
+shadowTUN uses native Iced with the tiny-skia software renderer. The seven-page desktop shell separates Overview, Profiles, Routing, DNS, Network, Diagnostics and Settings. Overview presents the generation's actual bound tunnel address plan, device MTU and physical interface; manual IPv6 configuration is explicitly unverified. Transport counters are sampled at one second intervals and retain at most 60 rate samples. They measure proxy transport, not all host traffic. The session notice history is bounded to 64 entries and is not persisted. System, Light and Dark appearance choices apply to the current GUI session. Connecting remains independent of page navigation and appearance changes. No WebView or GPU backend is added.

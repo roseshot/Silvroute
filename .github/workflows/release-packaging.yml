@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Validate Silvroute client before packaging
+    name: Validate shadowTUN client before packaging
     uses: ./.github/workflows/platform-validation.yml
 
   draft:

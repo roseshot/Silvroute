@@ -344,7 +344,7 @@ mod plane {
                 .join("wintun.dll");
             if !dll.is_file() {
                 return Err(io::Error::other(
-                    "Install the official signed wintun.dll beside Silvroute",
+                    "Install the official signed wintun.dll beside shadowTUN",
                 ));
             }
             config.platform_config(|platform| platform.wintun_file(dll));

@@ -1,18 +1,18 @@
-# Silvroute V1 — native architecture
+# shadowTUN V1 — native architecture
 
-Silvroute is exclusively a TUN-first desktop Shadowsocks network client with
+shadowTUN is exclusively a TUN-first desktop Shadowsocks network client with
 an OpenVPN-like connection lifecycle, not an OpenVPN-compatible protocol.
 Server implementation,
 modification, standalone validation, packaging and deployment are out of scope.
 Official upstream peers are disposable fixtures for client interoperability,
-not products maintained or distributed by Silvroute.
+not products maintained or distributed by shadowTUN.
 
-The single V1 delivery goal is zero upstream modifications. Silvroute owns the
+The single V1 delivery goal is zero upstream modifications. shadowTUN owns the
 routing engine, resolution, DNS relay, inbound protocol handling, egress
 selection, observation and service lifecycle. Use unmodified official
 Shadowsocks protocol, cryptography, transport and session primitives through
 public APIs. Never apply source patches, dependency overrides, forks or
-Silvroute-specific upstream features. Do not maintain legacy execution,
+shadowTUN-specific upstream features. Do not maintain legacy execution,
 migration or compatibility layers. Deliver the coherent V1 implementation,
 tests, documentation and build changes in one direct main commit, without
 intermediate commits, pull requests or development branches.
@@ -25,7 +25,7 @@ intermediate commits, pull requests or development branches.
   changes and network identity changes discard the old runtime and its tasks.
 - The primary ingress is the generation-owned system tunnel. Native HTTP,
   SOCKS5 and DNS loopback listeners are optional. Local authentication and
-  UDP control connection ownership stay within Silvroute.
+  UDP control connection ownership stay within shadowTUN.
 - Try all eligible Direct TCP candidates in plan order until connected, using
   native transport outcomes rather than artificial dial budgets. Preserve TCP
   half-close semantics, including EOF before encrypted payload. Reuse official
@@ -124,7 +124,7 @@ intermediate commits, pull requests or development branches.
 
 - Optional Linux output protection uses an independent nftables lease across
   generations, a random worker socket mark, an atomically updated TUN index
-  set with a Silvroute name-prefix constraint and default-drop IPv4/IPv6 output. Preserve explicit Direct routing and
+  set with the existing `silvroute*` name-prefix constraint and default-drop IPv4/IPv6 output. Preserve explicit Direct routing and
   narrow network configuration exceptions. Terminal failures stay blocked
   until disconnect; crash recovery is explicit owned-table removal.
   Windows/macOS protection and real firewall coexistence remain unverified.
@@ -160,7 +160,7 @@ The exact official Git revision is pinned in Cargo.toml and Cargo.lock. Candidat
 update only the disposable client manifest/lockfile; never modify official
 source. Promote candidates deliberately after testing. Tagged packaging requires
 the full validation workflow, exact client asset sets, matching archive metadata and
-PE/ELF/Mach-O architecture checks. Publish only Silvroute client archives (Windows ZIP, Linux/macOS TAR.GZ),
+PE/ELF/Mach-O architecture checks. Publish only shadowTUN client archives (Windows ZIP, Linux/macOS TAR.GZ),
 with licenses and example configuration embedded, plus checksums. Users obtain
 standard Shadowsocks servers independently. No Actions artifacts are stored;
 upload only to an incomplete draft release and never publish automatically.

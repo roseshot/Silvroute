@@ -1,6 +1,6 @@
 # Networking guide
 
-[Back to Silvroute](../README.md) · [Configuration](configuration.md) · [Roadmap](../ROADMAP.md)
+[Back to shadowTUN](../README.md) · [Configuration](configuration.md) · [Roadmap](../ROADMAP.md)
 
 This guide records client-side network behavior, platform requirements, limitations and acceptance procedures.
 
@@ -55,7 +55,7 @@ link-local scoped endpoints and packets with a zero UDP checksum are not
 supported. IPv6 multicast and unspecified endpoints are excluded.
 
 Leave `outbound_interface` empty in automatic mode. Before installing
-capture routes, Silvroute selects the same IPv4 egress for two route lookups
+capture routes, shadowTUN selects the same IPv4 egress for two route lookups
 and checks interface-bound routing. An ambiguous or unavailable route fails
 connection rather than silently choosing another interface. Set an explicit
 physical interface override when needed (required in manual mode).
@@ -185,10 +185,10 @@ system settings.
 Set `[tun].kill_switch = true` with automatic TUN enabled, or enable it in the
 Linux desktop controls. Requires root/CAP_NET_ADMIN, nftables, and a kernel
 supporting inet output base chains. Windows and macOS reject this option.
-Before connection starts, Silvroute atomically creates its own
+Before connection starts, shadowTUN atomically creates its own
 `inet silvroute_guard` table with a default-drop local output chain. It never
 flushes other tables. Ordinary IPv4 and IPv6 output is permitted only over
-loopback, the current owned TUN index with its Silvroute interface-name
+loopback, the current owned TUN index with its existing `silvroute*` interface-name
 prefix, or sockets carrying the worker's random
 nonzero firewall mark. Official transport, native DNS/bootstrap and Direct
 ICMP use that mark; this preserves explicit Direct routing, not a proxy-only
@@ -203,7 +203,7 @@ Disconnect/Quit; no automatic unprotected fallback. Normal disconnect
 removes the owned table after transport shutdown. A crash, SIGKILL, failed
 cleanup, or ambiguous nft command outcome may leave the table installed.
 An existing table prevents acquiring another guard. After confirming that
-no Silvroute worker is running, inspect and remove **only** the owned table:
+no shadowTUN worker is running, inspect and remove **only** the owned table:
 
     sudo nft list table inet silvroute_guard
     sudo nft delete table inet silvroute_guard
@@ -256,11 +256,11 @@ Direct DNS and Proxy DNS have independent optional EDNS Client Subnet (ECS) over
 
 The default listener is 127.0.0.1:1053 (TCP and UDP). Point a DNS-capable application at this listener explicitly. Windows adapter DNS settings are not changed, and ordinary application DNS requests may still use system DNS. This is not system-wide interception or DNS leak prevention. REJECT routing is not implemented.
 
-QUIC v1/v2 client Initial observation uses rustls's existing public Initial key derivation and packet protection implementation. It is enabled in Silvroute’s existing rustls build and reports aggregate Direct/Proxy Initial packet counts, visible SNI and named-target mismatches in route diagnostics. It does not authenticate the peer, recover any session/application keys, inspect encrypted application traffic, train TCP models, or change UDP routing. Only the first Initial in a client datagram is inspected; a complete ClientHello may span multiple CRYPTO frames within that packet. Cross-packet CRYPTO reassembly, packet-number reconstruction and ECH inner names are not supported. Retransmitted Initials may be counted again. No destination history or payload is retained for this diagnostic, and original datagrams are forwarded unchanged.
+QUIC v1/v2 client Initial observation uses rustls's existing public Initial key derivation and packet protection implementation. It is enabled in shadowTUN’s existing rustls build and reports aggregate Direct/Proxy Initial packet counts, visible SNI and named-target mismatches in route diagnostics. It does not authenticate the peer, recover any session/application keys, inspect encrypted application traffic, train TCP models, or change UDP routing. Only the first Initial in a client datagram is inspected; a complete ClientHello may span multiple CRYPTO frames within that packet. Cross-packet CRYPTO reassembly, packet-number reconstruction and ECH inner names are not supported. Retransmitted Initials may be counted again. No destination history or payload is retained for this diagnostic, and original datagrams are forwarded unchanged.
 
 ## Adaptive routing (experimental)
 
-Adaptive routing is implemented entirely in Silvroute. The official Shadowsocks packages remain unmodified and the wire protocol is unchanged. The native routing engine always selects the egress before issuing a DNS query or invoking a transport connector, even when adaptive learning is disabled.
+Adaptive routing is implemented entirely in shadowTUN. The official Shadowsocks packages remain unmodified and the wire protocol is unchanged. The native routing engine always selects the egress before issuing a DNS query or invoking a transport connector, even when adaptive learning is disabled.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
 Existing explicit domain ACL rules take precedence over learned decisions. The optional Direct-domain GeoIP policy is independent of learning.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
@@ -271,7 +271,7 @@ retains all eligible distinct A/AAAA candidates and honors their minimum DNS TTL
 CNAME TTLs. There is no separate global DNS query-count limit. Unsuccessful lookups receive a
 three-second retry suppression interval, not an authoritative negative DNS cache. Numeric
 candidates are attempted in selected order using official transport and normal network
-connection outcomes, without a separate aggregate or per-candidate Silvroute deadline.
+connection outcomes, without a separate aggregate or per-candidate shadowTUN deadline.
 Application data is sent only after a connection is selected.
 A missing candidate or failed dial returns an error, never an automatic cross-egress DNS fallback.
 Typed DNS failures pause direct exploration for five or thirty seconds without training the
@@ -292,6 +292,6 @@ DNS relay provenance retains live IP observations according to answer TTL (with 
 
 ## Native inbound architecture
 
-The application owns `src/inbound/`: loopback binding, mixed protocol dispatch, HTTP semantics, SOCKS5 negotiation, local credentials and UDP association lifetime. Hyper handles HTTP framing and the official SOCKS codecs are reused. A Silvroute-owned generation initializes the public Shadowsocks context and balancers, binds every listener before readiness, and runs them on one Tokio runtime. The native routing engine selects the egress and target before TCP or UDP transport is invoked. TCP CONNECT uses the official encryption-aware copy primitive with a native server-first handshake and passive SNI/Host feedback. Initial client EOF sends the destination handshake and preserves reverse-direction traffic; both SOCKS5 and HTTP CONNECT exercise this half-close behavior in the loopback regression. Ordinary HTTP and HTTPS use separate native Hyper connection pools and the official TLS stream wrapper. Each request selects its route before consulting the pool. A cached connection is reusable only for the same original destination, selected egress and resolved targets; an unsent-request retry retains that same route plan. UDP ASSOCIATE owns one private relay and two explicit egress association managers, with native destination pins; the official managers retain AEAD-2022 session and packet handling. DNS relay is native. No extra process, IPC, local forwarding hop, fork, patch, migration or compatibility implementation is used.
+The application owns `src/inbound/`: loopback binding, mixed protocol dispatch, HTTP semantics, SOCKS5 negotiation, local credentials and UDP association lifetime. Hyper handles HTTP framing and the official SOCKS codecs are reused. A shadowTUN-owned generation initializes the public Shadowsocks context and balancers, binds every listener before readiness, and runs them on one Tokio runtime. The native routing engine selects the egress and target before TCP or UDP transport is invoked. TCP CONNECT uses the official encryption-aware copy primitive with a native server-first handshake and passive SNI/Host feedback. Initial client EOF sends the destination handshake and preserves reverse-direction traffic; both SOCKS5 and HTTP CONNECT exercise this half-close behavior in the loopback regression. Ordinary HTTP and HTTPS use separate native Hyper connection pools and the official TLS stream wrapper. Each request selects its route before consulting the pool. A cached connection is reusable only for the same original destination, selected egress and resolved targets; an unsent-request retry retains that same route plan. UDP ASSOCIATE owns one private relay and two explicit egress association managers, with native destination pins; the official managers retain AEAD-2022 session and packet handling. DNS relay is native. No extra process, IPC, local forwarding hop, fork, patch, migration or compatibility implementation is used.
 
 HTTP Basic authentication scheme matching is case-insensitive and the challenge includes a realm. Proxy credentials and hop-by-hop headers are removed before origin forwarding, and absolute-form authority determines Host. SOCKS5 supports CONNECT and UDP ASSOCIATE, not BIND or GSSAPI; FRAG reassembly and HTTP CONNECT-UDP/MASQUE are not implemented. This is a documented protocol subset, not a claim of complete RFC conformance. Performance and memory must be remeasured after the frontend change. UDP now owns a socket and receive buffer per live control association rather than sharing a listener across unauthenticated clients; this is a deliberate resource-lifetime tradeoff for RFC semantics, not an extra forwarding hop.
