@@ -12,6 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::config::Profile;
 
 pub async fn latency(profile: Profile) -> Option<u128> {
+    // The standalone probe does not own a plugin subprocess. Never bypass it.
+    if profile.plugin.is_some() {
+        return None;
+    }
     let config = profile.build().ok()?;
     let server = &config.server.first()?.config;
     let started = Instant::now();

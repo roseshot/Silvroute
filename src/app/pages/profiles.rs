@@ -102,6 +102,17 @@ impl App {
             .spacing(8),
         ]
         .spacing(12);
+        let plugin_status = match &self.profile.plugin {
+            Some(plugin) if plugin.executable.is_some() => format!(
+                "Client plugin: {} (locally configured; non-TUN only)",
+                plugin.name
+            ),
+            Some(plugin) => format!(
+                "Client plugin: {} (authorize in config.toml; non-TUN only)",
+                plugin.name
+            ),
+            None => "Client plugin: none".into(),
+        };
         let editor = column![
             row![share, import].spacing(8),
             text("Profile editor").size(22),
@@ -112,6 +123,7 @@ impl App {
             password,
             text("Encryption method"),
             method,
+            text(plugin_status).size(13),
             row![
                 button("New draft").on_press_maybe(editable.then_some(Message::NewDraft)),
                 button("Add").on_press_maybe(editable.then_some(Message::AddProxy)),

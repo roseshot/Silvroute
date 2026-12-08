@@ -20,6 +20,17 @@ impl Generation {
         auth: Arc<LocalAuth>,
         tun: &crate::tun_ingress::Settings,
     ) -> io::Result<Self> {
+        for server in &config.server {
+            if let Some(plugin) = server.config.plugin()
+                && (tun.enabled
+                    || tun.kill_switch
+                    || !std::path::Path::new(&plugin.plugin).is_absolute())
+            {
+                return Err(io::Error::other(
+                    "External plugins require an authorized absolute executable and non-TUN mode",
+                ));
+            }
+        }
         let ecs = dns.ecs().map_err(io::Error::other)?;
         let outbound = Outbound::new(config, router, ecs).await?;
         let mut listeners = Vec::new();

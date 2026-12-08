@@ -4,6 +4,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 
 use shadowsocks::config::{Mode, ServerAddr, ServerConfig, ServerSource};
+use shadowsocks::plugin::PluginConfig;
 use shadowsocks_service::config::{
     Config, ConfigType, LocalConfig, LocalInstanceConfig, ProtocolType, ServerInstanceConfig,
 };
@@ -76,11 +77,110 @@ impl LocalAuth {
     }
 }
 
+/// SIP002 and SIP008 carry TCP plugin metadata; SIP003u mode is local.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTransport {
+    #[default]
+    TcpOnly,
+    UdpOnly,
+    TcpAndUdp,
+}
+
+impl From<PluginTransport> for Mode {
+    fn from(mode: PluginTransport) -> Self {
+        match mode {
+            PluginTransport::TcpOnly => Self::TcpOnly,
+            PluginTransport::UdpOnly => Self::UdpOnly,
+            PluginTransport::TcpAndUdp => Self::TcpAndUdp,
+        }
+    }
+}
+
+/// Imported metadata cannot authorize executing a local program.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPlugin {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Secret>,
+    #[serde(default)]
+    pub mode: PluginTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+}
+
+impl ClientPlugin {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty()
+            || self.name.len() > 128
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || matches!(self.name.as_str(), "." | "..")
+        {
+            return Err("Invalid SIP003 plugin name.".into());
+        }
+        if self
+            .options
+            .as_ref()
+            .is_some_and(|value| value.0.len() > 16384 || value.0.chars().any(char::is_control))
+        {
+            return Err("Invalid SIP003 plugin options.".into());
+        }
+        if let Some(path) = &self.executable {
+            let path = std::path::Path::new(path);
+            if !path.is_absolute() {
+                return Err("Plugin executable must be an absolute local path.".into());
+            }
+            #[cfg(windows)]
+            if !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Err("Plugin executable must be a Windows .exe file.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn same_request(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.mode == other.mode
+            && self.options.as_ref().map(|value| &value.0)
+                == other.options.as_ref().map(|value| &value.0)
+    }
+
+    pub(crate) fn upstream(&self, executable: String) -> PluginConfig {
+        PluginConfig {
+            plugin: executable,
+            plugin_opts: self.options.as_ref().map(|value| value.0.clone()),
+            plugin_args: Vec::new(),
+            plugin_mode: self.mode.into(),
+        }
+    }
+
+    pub(crate) fn runtime_config(&self) -> Result<PluginConfig, String> {
+        self.validate()?;
+        let executable = self
+            .executable
+            .as_ref()
+            .ok_or("Authorize the plugin using an absolute executable path in config.toml.")?;
+        if !std::path::Path::new(executable).is_file() {
+            return Err("The authorized plugin executable does not exist.".into());
+        }
+        Ok(self.upstream(executable.clone()))
+    }
+}
+
 #[derive(Clone)]
 pub struct Profile {
     pub address: String,
     pub password: Secret,
     pub method: &'static str,
+    pub plugin: Option<ClientPlugin>,
     pub socks_port: String,
     pub http_port: String,
 }
@@ -91,6 +191,7 @@ impl Default for Profile {
             address: String::new(),
             password: Secret::default(),
             method: METHODS[1],
+            plugin: None,
             socks_port: "1080".into(),
             http_port: "1081".into(),
         }
@@ -101,8 +202,14 @@ impl Profile {
     pub fn import_url(&mut self, url: &str) -> Result<Option<String>, String> {
         let server = ServerConfig::from_url(url.trim())
             .map_err(|_| "Invalid or unsupported Shadowsocks URL.".to_owned())?;
-        if server.plugin().is_some() {
-            return Err("External plugins are not supported.".into());
+        let plugin = server.plugin().map(|plugin| ClientPlugin {
+            name: plugin.plugin.clone(),
+            options: plugin.plugin_opts.clone().map(Secret),
+            mode: PluginTransport::TcpOnly,
+            executable: None,
+        });
+        if let Some(plugin) = &plugin {
+            plugin.validate()?;
         }
         let method = server.method().to_string();
         let method = METHODS
@@ -114,6 +221,7 @@ impl Profile {
         self.address = server.addr().to_string();
         self.password = Secret(server.export_password());
         self.method = method;
+        self.plugin = plugin;
         Ok(server.remarks().map(str::to_owned))
     }
 
@@ -127,12 +235,24 @@ impl Profile {
             .method
             .parse()
             .map_err(|_| "Invalid encryption method.")?;
-        let server = ServerConfig::new(address, self.password.0.clone(), method)
+        let mut server = ServerConfig::new(address, self.password.0.clone(), method)
             .map_err(|_| "Invalid password or encryption key.")?;
+        if let Some(plugin) = &self.plugin {
+            plugin.validate()?;
+            if plugin.mode != PluginTransport::TcpOnly {
+                return Err("SIP002 cannot export UDP plugin mode without losing configuration.".into());
+            }
+            server.set_plugin(plugin.upstream(plugin.name.clone()));
+        }
         Ok(server.to_url())
     }
 
+    // Validate credentials and metadata without authorizing execution.
+    // ProxyList::build attaches the approved runtime plugin.
     pub fn build(&self) -> Result<Config, String> {
+        if let Some(plugin) = &self.plugin {
+            plugin.validate()?;
+        }
         let address = self
             .address
             .trim()
@@ -309,6 +429,34 @@ mod tests {
         assert_eq!(profile.address, "127.0.0.1:8388");
         assert_eq!(profile.password.0, password);
         assert_eq!(profile.method, "aes-256-gcm");
+    }
+
+    #[test]
+    fn sip003_import_export_never_authorizes_execution() {
+        let mut profile = profile();
+        let mut server = ServerConfig::new(
+            "127.0.0.1:8388".parse::<ServerAddr>().unwrap(),
+            fixture_secret(),
+            "aes-256-gcm".parse().unwrap(),
+        )
+        .unwrap();
+        server.set_plugin(PluginConfig {
+            plugin: "example-plugin".into(),
+            plugin_opts: Some("mode=test".into()),
+            plugin_args: Vec::new(),
+            plugin_mode: Mode::TcpOnly,
+        });
+        profile.import_url(&server.to_url()).unwrap();
+        let plugin = profile.plugin.as_ref().unwrap();
+        assert_eq!(plugin.name, "example-plugin");
+        assert_eq!(plugin.mode, PluginTransport::TcpOnly);
+        assert!(plugin.runtime_config().is_err());
+        let exported = profile.export_url().unwrap();
+        let mut imported = Profile::default();
+        imported.import_url(&exported).unwrap();
+        assert!(plugin.same_request(imported.plugin.as_ref().unwrap()));
+        profile.plugin.as_mut().unwrap().mode = PluginTransport::TcpAndUdp;
+        assert!(profile.export_url().is_err());
     }
 
     #[test]

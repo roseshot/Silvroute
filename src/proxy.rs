@@ -69,6 +69,16 @@ impl ProxyList {
     pub fn build(&self, profile: &Profile) -> Result<shadowsocks_service::config::Config, String> {
         self.local_auth.validate()?;
         let mut config = self.with_ports(profile).build()?;
+        if let Some(plugin) = &profile.plugin {
+            if self.tun.enabled || self.tun.kill_switch {
+                return Err("External plugins require non-TUN mode; physical egress and Kill Switch cannot be guaranteed.".into());
+            }
+            let server = &mut config.server[0].config;
+            if !matches!(server.addr(), shadowsocks::config::ServerAddr::SocketAddr(_)) {
+                return Err("External plugins currently require a numeric server address.".into());
+            }
+            server.set_plugin(plugin.runtime_config()?);
+        }
         if !self.local_proxy {
             config.local.clear();
         }
@@ -199,6 +209,11 @@ impl ProxyList {
                 candidate.profile.address == proxy.profile.address
                     && candidate.profile.method == proxy.profile.method
                     && candidate.profile.password.0 == proxy.profile.password.0
+                    && match (&candidate.profile.plugin, &proxy.profile.plugin) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.same_request(b),
+                        _ => false,
+                    }
             };
             if replacement.iter().any(same) {
                 continue;
@@ -260,6 +275,33 @@ mod tests {
             password: Secret("test-only".into()),
             ..Profile::default()
         }
+    }
+
+    #[test]
+    fn plugin_runtime_requires_explicit_local_authorization_and_no_tun() {
+        use crate::config::{ClientPlugin, PluginTransport};
+
+        let mut profile = profile();
+        profile.plugin = Some(ClientPlugin {
+            name: "example-plugin".into(),
+            options: None,
+            mode: PluginTransport::TcpAndUdp,
+            executable: None,
+        });
+        let mut list = ProxyList::default();
+        assert!(list.build(&profile).is_err());
+        list.tun.enabled = false;
+        list.local_proxy = true;
+        assert!(list.build(&profile).is_err());
+        let executable = std::env::current_exe().unwrap();
+        profile.plugin.as_mut().unwrap().executable = Some(executable.to_string_lossy().into());
+        let config = list.build(&profile).unwrap();
+        let plugin = config.server[0].config.plugin().unwrap();
+        assert!(plugin.plugin_mode.enable_tcp());
+        assert!(plugin.plugin_mode.enable_udp());
+        assert!(std::path::Path::new(&plugin.plugin).is_absolute());
+        list.tun.enabled = true;
+        assert!(list.build(&profile).is_err());
     }
 
     #[test]

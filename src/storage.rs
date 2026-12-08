@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::Builder;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::config::{LocalAuth, METHODS, Profile, Secret};
+use crate::config::{ClientPlugin, LocalAuth, METHODS, Profile, Secret};
 use crate::proxy::{Proxy, ProxyList};
 
 const CONFIG_FILE: &str = "config.toml";
@@ -37,6 +37,8 @@ struct ProxyRef<'a> {
     method: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     subscription: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<&'a ClientPlugin>,
 }
 
 #[derive(Serialize)]
@@ -66,6 +68,7 @@ struct StoredProxy {
     address: String,
     password: String,
     method: String,
+    plugin: Option<ClientPlugin>,
     subscription: Option<String>,
 }
 
@@ -112,6 +115,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
                 address: std::mem::take(&mut proxy.address),
                 password: Secret(std::mem::take(&mut proxy.password)),
                 method,
+                plugin: proxy.plugin.take(),
                 socks_port: list.socks_port.clone(),
                 http_port: list.http_port.clone(),
             },
@@ -166,6 +170,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
                     address: &proxy.profile.address,
                     password: &proxy.profile.password.0,
                     method: proxy.profile.method,
+                    plugin: proxy.profile.plugin.as_ref(),
                     subscription: proxy.subscription.as_ref().map(|url| url.0.as_str()),
                 })
                 .collect(),
@@ -308,6 +313,28 @@ method = "aes-256-gcm"
         assert_eq!(load_from(&path).unwrap().unwrap().proxies.len(), 1);
         delete_from(&path).unwrap();
         assert!(load_from(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn plugin_metadata_round_trips_without_authorization() {
+        use crate::config::PluginTransport;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let mut list = decode(EXAMPLE).unwrap();
+        list.proxies[0].profile.plugin = Some(ClientPlugin {
+            name: "example-plugin".into(),
+            options: Some(Secret("mode=test".into())),
+            mode: PluginTransport::TcpAndUdp,
+            executable: None,
+        });
+        save_to(&path, &list).unwrap();
+        let loaded = load_from(&path).unwrap().unwrap();
+        let plugin = loaded.proxies[0].profile.plugin.as_ref().unwrap();
+        assert_eq!(plugin.name, "example-plugin");
+        assert_eq!(plugin.mode, PluginTransport::TcpAndUdp);
+        assert_eq!(plugin.options.as_ref().unwrap().0, "mode=test");
+        assert!(plugin.executable.is_none());
     }
 
     #[test]

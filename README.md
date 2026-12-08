@@ -10,7 +10,7 @@ Silvroute is a client-only project. It connects to standard, independently deplo
 - Optional native HTTP/SOCKS5 frontend, disabled for new profiles.
 - Iced with the tiny-skia software renderer; no WebView2, .NET, or Electron.
 - Standard Shadowsocks AEAD and AEAD-2022 encryption methods.
-- Manual server configuration and SIP002 share URL import (no external plugins).
+- Manual server configuration and SIP002 share URL import, including unapproved SIP003 plugin metadata.
 - Loopback SOCKS5 (TCP/UDP), HTTP (TCP), and opt-in DNS (TCP/UDP) listeners.
 - Windows system tray with show and quit actions.
 - Explicit connect, disconnect, and shutdown states.
@@ -135,6 +135,43 @@ method = "aes-256-gcm"
 
 IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs, unknown fields and missing required settings are rejected. V1 uses only the current configuration schema; there is no migration or legacy configuration support. Passwords, subscription URLs, local proxy credentials and server information are stored in plain text. Keep config.toml private. There is no application-level encryption, tokenization or key storage. Earlier vault-format files are not supported; back them up before switching versions and recreate the configuration from known server details. Saving will not silently overwrite an unreadable or unsupported document. Explicit deletion permits a fresh save. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
+## Client transport plugins (initial support)
+
+SIP003 plugin metadata from SIP002 URLs and SIP008 subscriptions is retained,
+but importing a node never authorizes executing a program. Silvroute delegates
+client plugin startup and transport selection to the unmodified official
+Shadowsocks-Rust client balancer. No server plugin, server deployment, plugin
+downloader or bundled plugin is provided.
+
+For initial support, disable TUN and its Kill Switch, enable the local proxy
+listeners, and use a numeric Shadowsocks server address. Save the profile,
+then edit its plugin table in config.toml while Silvroute is stopped. For example:
+
+```toml
+[proxies.plugin]
+name = "example-plugin"
+options = "plugin-specific-options"
+mode = "tcp_and_udp"
+executable = "/absolute/path/to/trusted-client-plugin"
+```
+
+The table belongs to the preceding [[proxies]] entry. On Windows use an absolute
+path to a trusted .exe. Use tcp_only for SIP003; udp_only or tcp_and_udp selects
+the upstream SIP003u transport mode. The plugin must itself support and be
+configured for those transports. Other transport families use ordinary encrypted
+Shadowsocks. SIP002 cannot encode UDP plugin mode; exporting such profiles is
+rejected instead of silently losing settings. Subscription refresh discards
+local executable authorization; reauthorize after reviewing the refreshed node.
+
+Plugins are separate trusted local processes with their own networking and DNS
+behavior. Generic SIP003 does not guarantee the worker's interface binding,
+socket marks or DNS policy. TUN and Kill Switch configurations reject plugin
+nodes. Do not run untrusted plugin executables or options, particularly with
+elevated privileges. Standalone node probes reject plugin profiles rather than
+bypassing the plugin. The normal non-plugin path is unchanged. End-to-end TCP/UDP
+plugin interoperability, readiness/failure handling and TUN-safe egress remain
+acceptance work.
+
 ## GeoSite routing
 
 General IP-only GeoIP remains outside the initial TUN data-plane scope. The opt-in
@@ -246,7 +283,7 @@ The traffic display uses the upstream shared transport counters. It shows upload
 
 ## Node tools
 
-Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTTP response from detectportal.firefox.com. It tests the chosen node directly while disconnected, without using routing ACLs. The HTTP endpoint is not TLS-authenticated; this is a connectivity check, not a security guarantee. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists and SIP008 version 1 JSON; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged connection profiles retain their local IDs; removed nodes disappear. SIP008 remarks and SIP002 fragments are imported as node names. Provider IDs are validated for uniqueness but are not used as local identity keys. External plugins are unsupported. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before testing a node, importing subscriptions or updating resources. These maintenance operations are mutually exclusive. Configuration editing and connection startup are disabled until the operation finishes; quitting waits for completion so resource activation and subscription synchronization are not interrupted by a normal exit.
+Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTTP response from detectportal.firefox.com. It tests the chosen node directly while disconnected, without using routing ACLs. The HTTP endpoint is not TLS-authenticated; this is a connectivity check, not a security guarantee. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists and SIP008 version 1 JSON; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged connection profiles retain their local IDs; removed nodes disappear. SIP008 remarks and SIP002 fragments are imported as node names. Provider IDs are validated for uniqueness but are not used as local identity keys. Plugin metadata is imported without executable authorization. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before testing a node, importing subscriptions or updating resources. These maintenance operations are mutually exclusive. Configuration editing and connection startup are disabled until the operation finishes; quitting waits for completion so resource activation and subscription synchronization are not interrupted by a normal exit.
 
 ## Application instance
 

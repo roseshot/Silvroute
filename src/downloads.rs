@@ -43,7 +43,16 @@ fn get(client: &Client, url: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 fn checksum_matches(bytes: &[u8], checksum: &str) -> bool {
     let expected = checksum.split_whitespace().next().unwrap_or("");
-    expected.len() == 64 && format!("{:x}", Sha256::digest(bytes)).eq_ignore_ascii_case(expected)
+    expected.len() == 64 && sha256_hex(bytes).eq_ignore_ascii_case(expected)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut result = String::with_capacity(64);
+    for byte in Sha256::digest(bytes).iter() {
+        write!(&mut result, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    result
 }
 
 fn download_rule(
@@ -116,6 +125,7 @@ impl Drop for Sip008Server {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         self.password.zeroize();
+        self.plugin_opts.zeroize();
     }
 }
 
@@ -133,8 +143,8 @@ fn sip008_urls(text: &str) -> Result<String, String> {
         if node.id.trim().is_empty() || !ids.insert(&node.id) {
             return Err("SIP008 server IDs must be nonempty and unique.".into());
         }
-        if !node.plugin.is_empty() || !node.plugin_opts.is_empty() {
-            return Err("External plugins are not supported.".into());
+        if node.plugin.is_empty() && !node.plugin_opts.is_empty() {
+            return Err("SIP008 plugin options require a plugin name.".into());
         }
         if node.server_port == 0 || node.password.is_empty() {
             return Err("Invalid SIP008 server port or password.".into());
@@ -156,6 +166,17 @@ fn sip008_urls(text: &str) -> Result<String, String> {
             .map_err(|_| "Invalid SIP008 encryption method.")?;
         let mut server = ServerConfig::new(address, node.password.clone(), method)
             .map_err(|_| "Invalid SIP008 encryption key.")?;
+        if !node.plugin.is_empty() {
+            let plugin = crate::config::ClientPlugin {
+                name: node.plugin.clone(),
+                options: (!node.plugin_opts.is_empty())
+                    .then(|| crate::config::Secret(node.plugin_opts.clone())),
+                mode: crate::config::PluginTransport::TcpOnly,
+                executable: None,
+            };
+            plugin.validate()?;
+            server.set_plugin(plugin.upstream(plugin.name.clone()));
+        }
         server.set_remarks(node.remarks.clone());
         urls.push(server.to_url());
     }
@@ -221,9 +242,22 @@ mod tests {
     }
 
     #[test]
+    fn sip008_imports_plugin_metadata_but_not_executable_paths() {
+        let json = r#"{"version":1,"servers":[{"id":"test","server":"192.0.2.1","server_port":8388,"method":"aes-256-gcm","password":"test-only","plugin":"example-plugin","plugin_opts":"mode=test","executable":"/not-authorized"}]}"#;
+        let mut profile = crate::config::Profile::default();
+        profile
+            .import_url(&decode_subscription(json).unwrap())
+            .unwrap();
+        let plugin = profile.plugin.unwrap();
+        assert_eq!(plugin.name, "example-plugin");
+        assert_eq!(plugin.options.as_ref().unwrap().0, "mode=test");
+        assert!(plugin.executable.is_none());
+    }
+
+    #[test]
     fn checks_sha256() {
-        let hash = format!("{:x}", Sha256::digest(b"example"));
-        assert!(checksum_matches(b"example", &hash));
-        assert!(!checksum_matches(b"changed", &hash));
+        let hash = "50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c";
+        assert!(checksum_matches(b"example", hash));
+        assert!(!checksum_matches(b"changed", hash));
     }
 }

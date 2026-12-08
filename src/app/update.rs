@@ -152,6 +152,10 @@ impl App {
             }
             Message::TestProxy(id) if self.editable() => {
                 if let Some(proxy) = self.proxies.get(id) {
+                    if proxy.profile.plugin.is_some() {
+                        self.notice = "Standalone tunnel tests do not yet support plugins.".into();
+                        return Task::none();
+                    }
                     let profile = proxy.profile.clone();
                     self.probe_generation = self.probe_generation.wrapping_add(1);
                     let generation = self.probe_generation;

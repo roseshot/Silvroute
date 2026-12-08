@@ -19,8 +19,9 @@ intermediate commits, pull requests or development branches.
 
 ## Architecture
 
-- One application crate, one process, one active networking runtime and one
-  service generation. Bind all listeners before reporting readiness. Node
+- One application crate, one client process by default, one active networking
+  runtime and one service generation. Explicitly authorized external client
+  plugins may run as child processes only in the supported non-TUN mode. Bind all listeners before reporting readiness. Node
   changes and network identity changes discard the old runtime and its tasks.
 - The primary ingress is the generation-owned system tunnel. Native HTTP,
   SOCKS5 and DNS loopback listeners are optional. Local authentication and
@@ -173,3 +174,15 @@ upload only to an incomplete draft release and never publish automatically.
   the GUI; quit waits for the active operation to finish. Node probes never
   overlap a service generation or its output protection.
 - Bound traffic history and recent notice history. Render acceptance on actual Windows, Linux and macOS desktops, iconography and broader accessibility review remain open.
+
+### Client-only SIP003/SIP003u integration
+
+Initial support retains plugin metadata from SIP002/SIP008, requires explicit
+local absolute executable authorization, and delegates startup and transport
+mode to the unmodified official client balancer. No server plugin, deployment,
+installer or remote executable authorization is included. Initial operation
+is limited to optional local proxies with TUN and Kill Switch disabled and a
+numeric server endpoint. Generic plugin subprocesses do not inherit the
+application's DNS or interface-bound socket policy. Plugin-aware node probes,
+native lifecycle/readiness and failure tests, UDP interoperability and safe
+TUN/guard integration remain open.

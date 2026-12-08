@@ -136,7 +136,8 @@ mod tests {
         let v4 = SockaddrStorage::from("192.0.2.1:0".parse::<SocketAddrV4>().unwrap());
         let mask4 = SockaddrStorage::from("255.255.255.0:0".parse::<SocketAddrV4>().unwrap());
         let v6 = SockaddrStorage::from("[2001:db8::1]:0".parse::<SocketAddrV6>().unwrap());
-        let mask6 = SockaddrStorage::from("[ffff:ffff:ffff:ffff::]:0".parse::<SocketAddrV6>().unwrap());
+        let mask6 =
+            SockaddrStorage::from("[ffff:ffff:ffff:ffff::]:0".parse::<SocketAddrV6>().unwrap());
         let fingerprint = |address: &SockaddrStorage, mask: Option<&SockaddrStorage>| {
             let mut hash = DefaultHasher::new();
             assert!(hash_address(address, mask, &mut hash));
