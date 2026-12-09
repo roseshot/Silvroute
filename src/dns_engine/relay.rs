@@ -84,11 +84,11 @@ impl Relay {
                     };
                     if relay.outbound.engine.corporate_probe_score(&host).is_some() {
                         let result = relay.investigate_ns(&host).await;
-                        // An unresolved investigation is cached as Unknown, never as negative proof.
+                        // Only a completed investigation replaces prior NS evidence.
                         relay
                             .outbound
                             .engine
-                            .observe_corporate_ns(&host, result.unwrap_or_default())
+                            .observe_corporate_ns_result(&host, result)
                             .await;
                     }
                     if let Ok(mut pending) = relay.pending.lock() {
@@ -177,7 +177,8 @@ impl Relay {
         if second.metadata.response_code != ResponseCode::NoError {
             return None;
         }
-        Some(ns_answers(&second, &zone))
+        let answers = ns_answers(&second, &zone);
+        (!answers.is_empty()).then_some(answers)
     }
 
     fn proxy(&self, query: &Query) -> bool {
@@ -274,8 +275,7 @@ impl Relay {
         match result {
             Ok(mut result) => {
                 self.outbound.engine.record_dns(query, &result, proxy).await;
-                if proxy
-                    && query.query_class() == DNSClass::IN
+                if query.query_class() == DNSClass::IN
                     && matches!(query.query_type(), RecordType::A | RecordType::AAAA)
                     && result.metadata.response_code == ResponseCode::NoError
                 {

@@ -46,7 +46,7 @@ fn checksum_matches(bytes: &[u8], checksum: &str) -> bool {
     expected.len() == 64 && sha256_hex(bytes).eq_ignore_ascii_case(expected)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut result = String::with_capacity(64);
     for byte in Sha256::digest(bytes).iter() {

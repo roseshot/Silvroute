@@ -1,7 +1,7 @@
 //! Optional CN IP membership for explicitly direct domain destinations.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -166,6 +166,64 @@ impl AsnDb {
             .autonomous_system_number
             .filter(|asn| *asn != 0)
     }
+}
+
+fn read_asn_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|_| "Unable to open ASN MMDB.")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MMDB_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Unable to read ASN MMDB.")?;
+    if bytes.len() as u64 > MAX_MMDB_SIZE {
+        return Err("ASN MMDB exceeds its size limit.".into());
+    }
+    Ok(bytes)
+}
+
+fn atomic_database_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("Invalid ASN database path.")?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|_| "Unable to stage ASN database.")?;
+    staged
+        .write_all(bytes)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|_| "Unable to persist staged ASN database.")?;
+    staged
+        .persist(path)
+        .map_err(|_| "Unable to activate ASN database.")?;
+    Ok(())
+}
+
+/// Validate a locally supplied database and a digest obtained from a trusted
+/// source. Never download from a guessed provider or send client domains.
+pub(crate) fn install_asn_database(
+    root: &Path,
+    source: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    let bytes = read_asn_bytes(source)?;
+    if !crate::downloads::sha256_hex(&bytes).eq_ignore_ascii_case(expected_sha256) {
+        return Err("ASN database SHA-256 mismatch.".into());
+    }
+    AsnDb::decode(bytes.clone())?;
+    std::fs::create_dir_all(root).map_err(|_| "Unable to create resources directory.")?;
+    let active = root.join(ASN_NAME);
+    if active.is_file() {
+        let previous = read_asn_bytes(&active)?;
+        AsnDb::decode(previous.clone())?;
+        atomic_database_write(&root.join("geoip-asn.mmdb.previous"), &previous)?;
+        eprintln!(
+            "Previous ASN SHA-256: {}",
+            crate::downloads::sha256_hex(&previous)
+        );
+    }
+    atomic_database_write(&active, &bytes)?;
+    eprintln!("ASN database activated; reconnect to load it.");
+    Ok(())
+}
+
+pub(crate) fn rollback_asn_database(root: &Path, expected_sha256: &str) -> Result<(), String> {
+    install_asn_database(root, &root.join("geoip-asn.mmdb.previous"), expected_sha256)
 }
 
 /// Use the configured country data and a separate optional ASN MMDB. A
@@ -424,6 +482,12 @@ impl AdaptiveRouter for Policy {
         self.intelligence.as_ref()?.probe_score(host)
     }
 
+    fn corporate_ns_failed(&self, host: &str) {
+        if let Some(intel) = &self.intelligence {
+            intel.ns_failed(host);
+        }
+    }
+
     fn observe_corporate_ns(&self, host: &str, nameservers: &[String]) {
         if let Some(intel) = &self.intelligence {
             intel.observe_ns(host, nameservers);
@@ -433,6 +497,12 @@ impl AdaptiveRouter for Policy {
     fn observe_corporate_dns(&self, host: &str, aliases: &[String], ips: &[IpAddr]) {
         if let Some(intel) = &self.intelligence {
             intel.observe(host, aliases, ips);
+        }
+    }
+
+    fn revoke_corporate_dns(&self, host: &str, ipv6: Option<bool>) {
+        if let Some(intel) = &self.intelligence {
+            intel.revoke(host, ipv6);
         }
     }
 
@@ -620,6 +690,26 @@ mod tests {
         string(&mut bytes, "en");
         string(&mut bytes, "Synthetic country fixture");
         bytes
+    }
+
+    #[test]
+    fn asn_database_install_verifies_before_replacement_and_supports_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("candidate.mmdb");
+        let first = mmdb_fixture_kind(4, true);
+        let second = mmdb_fixture_kind(6, true);
+        let first_digest = crate::downloads::sha256_hex(&first);
+        let second_digest = crate::downloads::sha256_hex(&second);
+        std::fs::write(&source, &first).unwrap();
+        install_asn_database(root, &source, &first_digest).unwrap();
+        std::fs::write(&source, &second).unwrap();
+        assert!(install_asn_database(root, &source, &first_digest).is_err());
+        assert_eq!(std::fs::read(root.join(ASN_NAME)).unwrap(), first);
+        install_asn_database(root, &source, &second_digest).unwrap();
+        assert_eq!(std::fs::read(root.join(ASN_NAME)).unwrap(), second);
+        rollback_asn_database(root, &first_digest).unwrap();
+        assert_eq!(std::fs::read(root.join(ASN_NAME)).unwrap(), first);
     }
 
     #[test]

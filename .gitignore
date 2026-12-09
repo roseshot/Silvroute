@@ -30,6 +30,7 @@ config.toml.tmp-*
 # Downloaded routing resources
 resources/*.dat
 resources/geoip-asn.mmdb
+resources/geoip-asn.mmdb.previous
 resources/*.sha256sum
 resources/current
 resources/set-*/

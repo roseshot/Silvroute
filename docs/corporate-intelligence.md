@@ -58,6 +58,21 @@ static prefix snapshot is disabled. Explicit local prefixes and legacy
 `asn_prefixes` remain overrides. Without ASN MMDB the bundled prefix
 snapshot is a fallback. Reconnect rebuilds learned indexes from current data.
 
+For an operator-supplied ASN database and a SHA-256 digest obtained from a
+trusted source:
+
+```sh
+shadowtun --install-asn-mmdb /path/to/GeoLite2-ASN.mmdb SHA256
+shadowtun --rollback-asn-mmdb PREVIOUS_SHA256
+```
+
+On Windows use shadowtun.exe. Run one maintenance process at a time. The
+installer checks the digest, size, ASN metadata and database structure before
+atomic activation, keeping the previous validated database as
+`geoip-asn.mmdb.previous`. Rollback validates the previous digest and structure
+again. Reconnect to load the new database. No automatic provider discovery,
+network download, credential handling or remote update is enabled.
+
 ## Runtime pipeline
 
 1. Explicit ACL first. Known corporate domain/prefix/alias matches bypass ML
@@ -84,6 +99,10 @@ snapshot is a fallback. Reconnect rebuilds learned indexes from current data.
    verified domain/NS evidence, a current verified alias for that address
    family, or a verified candidate prefix. Proxy alias and numeric provenance
    constraints remain intact. Initial answers retain their original source.
+   Independently verified numeric IPs do not require a unique DNS name, but
+   any live Proxy DNS/ACL provenance remains authoritative. Later Direct DNS
+   observations cannot extend the earlier Proxy provenance deadline.
+   Unverified shared IPs remain subject to conservative ambiguity checks.
 
 ## Resource-first lookup indexes
 
@@ -152,6 +171,17 @@ existing opt-in setting; stale evidence never expands to unseen siblings.
 A genuinely unknown name still starts with Proxy DNS. No dual-resolver
 comparison or automatic cross-source retry is introduced.
 
+A correlated NXDOMAIN, explicit Proxy CNAME or non-public candidate suspends
+the affected domain's learned policy and creates a retained exception even
+when the root or static seed would otherwise authorize it. A confirmed
+NODATA response with a covering SOA removes only the requested address-family
+binding, preserving independent evidence. Temporary failures (including
+SERVFAIL and malformed responses) are not negative attribution evidence.
+New validated observations can clear a suspension; explicit ACL remains
+higher priority. Stale NS-only associations can request revalidation even
+when the application DNS used Direct. A failed NS investigation does not
+replace previous evidence and has a five-minute in-memory retry delay.
+
 ## Persistent knowledge and retention
 
 Evidence freshness and visit retention are independent. At 30 days evidence
@@ -187,9 +217,14 @@ starts learning again. This is normal file removal, not forensic erasure.
 The journal contains sensitive domains, is created with restrictive Unix
 permissions, and must be protected and used by a single writer. Durable
 writes and cleanup run on the blocking pool; lookup contention fails
-closed. A corrupt journal fails startup rather than silently discarding
-history. Disk errors can prevent durable tracking or cleanup and are
-reported; startup cleanup errors fail startup.
+closed. A torn final journal record is recovered atomically: complete records remain
+in the history, and learned authorization is suspended until revalidated.
+Corruption in a complete record still fails startup. Failed durable writes
+suspend domain authorization for the current process; reconnect after
+repairing storage. An entirely unwritten record cannot be recovered from
+disk. The journal is still replayed in full; it is not a transactional indexed
+database. Active history can grow until its domain ages out. Disk errors can
+prevent cleanup and are reported; startup cleanup errors fail startup.
 
 ## Offline corporate graph and model
 
@@ -244,6 +279,11 @@ verification and an explicitly authorized privacy-preserving transport.
 `cargo test intelligence::tests` exercises prefix matching, cache freshness,
 restart, independent address-family freshness, starter seeds, stale refresh,
 mixed candidates, NS evidence, seed revocation, reverse resource groups,
-shared IP isolation and materialized Direct DNS policy.
+shared IP isolation, independent proxy deadlines, persisted DNS revocation,
+NS retry suppression, torn-tail recovery and materialized Direct DNS policy.
+The GeoIP tests also cover ASN installation, checksum rejection and rollback.
+A complete production corpus, calibrated ML weights, disk-backed hot cache,
+long-duration and large-scale performance measurements are still required
+before enabling this feature by default.
 `python3 scripts/test_corporate_intelligence.py` exercises control traversal
 and the training feature pipeline. Test fixtures are not production attribution.

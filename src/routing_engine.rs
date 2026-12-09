@@ -10,7 +10,10 @@ use crate::{
         AdaptiveRouter, CandidateCacheEvent, DecisionReason, DnsFailure, RouteDecision,
     },
 };
-use hickory_resolver::proto::op::{Message, Query};
+use hickory_resolver::proto::{
+    op::{Message, Query},
+    rr::RecordType,
+};
 use shadowsocks::{net::ConnectOpts, relay::Address};
 use shadowsocks_service::acl::AccessControl;
 use std::{net::SocketAddr, sync::Arc, time::Instant};
@@ -145,14 +148,23 @@ impl Engine {
         if let Some(proxy) = self.explicit_proxy_rule(target) {
             return RouteDecision::from_proxy(proxy, DecisionReason::ExplicitRule);
         }
-        if let Address::SocketAddress(socket) = target
-            && self
-                .provenance
-                .lock()
-                .await
-                .requires_proxy(socket.ip(), Instant::now())
-        {
-            return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
+        if let Address::SocketAddress(socket) = target {
+            let verified = self.router.as_ref().is_some_and(|router| {
+                router.corporate_enabled() && router.corporate_ip_direct(socket.ip())
+            });
+            let mut provenance = self.provenance.lock().await;
+            let now = Instant::now();
+            let proxy = if verified {
+                provenance.requires_proxy_for_verified(socket.ip(), now)
+            } else {
+                provenance.requires_proxy(socket.ip(), now)
+            };
+            if proxy {
+                return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
+            }
+            if verified {
+                return RouteDecision::from_proxy(false, DecisionReason::Corporate);
+            }
         }
         if let Some(router) = &self.router
             && router.corporate_enabled()
@@ -245,24 +257,68 @@ impl Engine {
         }
     }
 
-    pub(crate) async fn observe_corporate_ns(&self, host: &str, nameservers: Vec<String>) {
+    pub(crate) async fn observe_corporate_ns_result(
+        &self,
+        host: &str,
+        nameservers: Option<Vec<String>>,
+    ) {
         if let Some(router) = &self.router {
             let _guard = self.corporate_io.lock().await;
             let router = router.clone();
             let host = host.to_owned();
             let _ = tokio::task::spawn_blocking(move || {
-                router.observe_corporate_ns(&host, &nameservers);
+                if let Some(nameservers) = nameservers {
+                    router.observe_corporate_ns(&host, &nameservers);
+                } else {
+                    router.corporate_ns_failed(&host);
+                }
+            })
+            .await;
+        }
+    }
+
+    async fn revoke_corporate_dns(&self, host: &str, ipv6: Option<bool>) {
+        if let Some(router) = &self.router
+            && router.corporate_enabled()
+        {
+            let _guard = self.corporate_io.lock().await;
+            let router = router.clone();
+            let host = host.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                router.revoke_corporate_dns(&host, ipv6);
             })
             .await;
         }
     }
 
     pub(crate) async fn record_dns(&self, query: &Query, response: &Message, proxy: bool) {
-        let Some(chain) = candidates::answer_chain(response, query, response.metadata.id) else {
-            return;
+        let host = query.name().to_ascii();
+        let eligible = self
+            .router
+            .as_ref()
+            .is_some_and(|router| router.corporate_enabled())
+            && self
+                .explicit_proxy_rule(&Address::DomainNameAddress(
+                    host.trim_end_matches('.').to_ascii_lowercase(),
+                    0,
+                ))
+                .is_none();
+        let chain = match candidates::validated_answer(response, query, response.metadata.id) {
+            Ok(chain) => chain,
+            Err(DnsFailure::NameNotFound) => {
+                if eligible {
+                    self.revoke_corporate_dns(&host, None).await;
+                }
+                return;
+            }
+            Err(_) => return,
         };
         let alias_proxy = chain.proxy_alias(self);
-        let proxy = proxy || alias_proxy;
+        let nonpublic = chain
+            .addresses
+            .iter()
+            .any(|(ip, _)| !candidates::public_candidate(*ip));
+        let proxy = proxy || alias_proxy || (eligible && nonpublic);
         {
             let now = Instant::now();
             let mut cache = self.provenance.lock().await;
@@ -270,28 +326,24 @@ impl Engine {
                 cache.observe(ip, query.name(), proxy, ttl, now);
             }
         }
+        if !eligible {
+            return;
+        }
+        if alias_proxy || nonpublic {
+            self.revoke_corporate_dns(&host, None).await;
+            return;
+        }
+        if chain.confirmed_nodata(response, query) {
+            self.revoke_corporate_dns(&host, Some(query.query_type() == RecordType::AAAA))
+                .await;
+            return;
+        }
         if let Some(router) = &self.router
-            && router.corporate_enabled()
-            && !alias_proxy
-            && self
-                .explicit_proxy_rule(&Address::DomainNameAddress(
-                    query
-                        .name()
-                        .to_ascii()
-                        .trim_end_matches('.')
-                        .to_ascii_lowercase(),
-                    0,
-                ))
-                .is_none()
             && !chain.addresses.is_empty()
-            && chain
-                .addresses
-                .iter()
-                .all(|(ip, ttl)| *ttl != 0 && candidates::public_candidate(*ip))
+            && chain.addresses.iter().all(|(_, ttl)| *ttl != 0)
         {
             let aliases: Vec<_> = chain.aliases.iter().map(|name| name.to_ascii()).collect();
             let ips: Vec<_> = chain.addresses.iter().map(|(ip, _)| *ip).collect();
-            let host = query.name().to_ascii();
             let router = router.clone();
             let _guard = self.corporate_io.lock().await;
             let _ = tokio::task::spawn_blocking(move || {
@@ -300,6 +352,7 @@ impl Engine {
             .await;
         }
     }
+
     /// An original domain is retained for observation; only the plan's targets are dialed.
     pub(crate) async fn plan(
         &self,
@@ -340,6 +393,15 @@ impl Engine {
             let resolved = match result {
                 Ok(result) => result,
                 Err(failure) => {
+                    if corporate
+                        && matches!(
+                            failure,
+                            DnsFailure::NameNotFound | DnsFailure::PolicyFiltered
+                        )
+                        && let Address::DomainNameAddress(host, _) = target
+                    {
+                        self.revoke_corporate_dns(host, None).await;
+                    }
                     self.observe_dns_failure(target, failure, epoch, adaptive);
                     return Err(failure);
                 }
@@ -371,6 +433,9 @@ impl Engine {
                     .collect()
             };
             if resolved.proxy_alias || direct.is_empty() {
+                if corporate && let Address::DomainNameAddress(host, _) = target {
+                    self.revoke_corporate_dns(host, None).await;
+                }
                 let candidate = *resolved.addresses.first().ok_or(DnsFailure::NoAnswer)?;
                 decision = RouteDecision::from_proxy(
                     true,
@@ -448,6 +513,10 @@ mod tests {
         fn observe_corporate_dns(&self, host: &str, aliases: &[String], ips: &[IpAddr]) {
             self.0.observe(host, aliases, ips);
         }
+
+        fn revoke_corporate_dns(&self, host: &str, ipv6: Option<bool>) {
+            self.0.revoke(host, ipv6);
+        }
     }
 
     #[tokio::test]
@@ -487,6 +556,16 @@ mod tests {
             engine.decide(&target, true).await.reason,
             DecisionReason::DnsHistory
         );
+        // Temporary DNS errors do not revoke a verified association.
+        let mut failure = Message::response(42, hickory_resolver::proto::op::OpCode::Query);
+        failure.add_query(query.clone());
+        failure.metadata.response_code = hickory_resolver::proto::op::ResponseCode::ServFail;
+        engine.record_dns(&query, &failure, false).await;
+        assert!(!engine.dns_proxy("api.example."));
+        // A correlated NXDOMAIN suspends the association.
+        failure.metadata.response_code = hickory_resolver::proto::op::ResponseCode::NXDomain;
+        engine.record_dns(&query, &failure, false).await;
+        assert!(engine.dns_proxy("api.example."));
     }
 
     #[tokio::test]

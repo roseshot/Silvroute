@@ -127,6 +127,9 @@ pub trait AdaptiveRouter: Send + Sync {
 
     fn observe_corporate_dns(&self, _host: &str, _aliases: &[String], _ips: &[std::net::IpAddr]) {}
 
+    /// None revokes the whole binding; Some(ipv6) removes only that family.
+    fn revoke_corporate_dns(&self, _host: &str, _ipv6: Option<bool>) {}
+
     fn corporate_alias_direct(&self, _aliases: &[String]) -> bool {
         false
     }
@@ -140,6 +143,8 @@ pub trait AdaptiveRouter: Send + Sync {
     }
 
     fn observe_corporate_ns(&self, _host: &str, _nameservers: &[String]) {}
+
+    fn corporate_ns_failed(&self, _host: &str) {}
 
     /// Observe one selected transport egress, before attempting a connection.
     /// No target identity or application success is implied.

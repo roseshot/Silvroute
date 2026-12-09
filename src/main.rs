@@ -44,6 +44,33 @@ mod tun_system;
 mod tun_windows;
 
 fn main() -> iced::Result {
+    // Explicit operator-only database maintenance; no automatic download.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| {
+        arg == "--install-asn-mmdb" || arg == "--rollback-asn-mmdb"
+    }) {
+        let result = resources::root().and_then(|root| match args.as_slice() {
+            [command, source, digest] if command == "--install-asn-mmdb" => {
+                geoip::install_asn_database(
+                    &root,
+                    std::path::Path::new(source),
+                    digest.to_str().ok_or("Invalid SHA-256.")?,
+                )
+            }
+            [command, digest] if command == "--rollback-asn-mmdb" => {
+                geoip::rollback_asn_database(
+                    &root,
+                    digest.to_str().ok_or("Invalid SHA-256.")?,
+                )
+            }
+            _ => Err("Usage: --install-asn-mmdb FILE SHA256 | --rollback-asn-mmdb SHA256".into()),
+        });
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     #[cfg(windows)]
     let Some(_instance) = instance::acquire() else {
         return Ok(());

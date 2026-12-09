@@ -11,7 +11,7 @@ const MAX_TTL: u64 = 300;
 
 struct Entry {
     name: Name,
-    proxy: bool,
+    proxy_until: Option<Instant>,
     ambiguous: bool,
     expires: Instant,
 }
@@ -44,8 +44,11 @@ impl Provenance {
         }
         let expires = now + Duration::from_secs(u64::from(ttl).min(MAX_TTL));
         if let Some(entry) = self.entries.get_mut(&ip) {
-            entry.ambiguous |= entry.name != *name || entry.proxy != proxy;
-            entry.proxy |= proxy;
+            entry.ambiguous |= entry.name != *name
+                || entry.proxy_until.is_some_and(|until| until > now) != proxy;
+            if proxy {
+                entry.proxy_until = Some(entry.proxy_until.map_or(expires, |old| old.max(expires)));
+            }
             if expires > entry.expires {
                 self.expiry.remove(&(entry.expires, ip));
                 entry.expires = expires;
@@ -58,7 +61,7 @@ impl Provenance {
             ip,
             Entry {
                 name: name.clone(),
-                proxy,
+                proxy_until: proxy.then_some(expires),
                 ambiguous: false,
                 expires,
             },
@@ -70,7 +73,19 @@ impl Provenance {
         self.expire(now);
         self.entries
             .get(&ip)
-            .is_some_and(|entry| entry.proxy || entry.ambiguous)
+            .is_some_and(|entry| {
+                entry.ambiguous || entry.proxy_until.is_some_and(|until| until > now)
+            })
+    }
+
+    /// An independently verified IP need not identify a unique domain.
+    /// A live Proxy DNS/ACL observation still takes precedence. Direct
+    /// observations never extend that Proxy deadline.
+    pub(crate) fn requires_proxy_for_verified(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.expire(now);
+        self.entries
+            .get(&ip)
+            .is_some_and(|entry| entry.proxy_until.is_some_and(|until| until > now))
     }
 
     #[cfg(test)]
@@ -122,6 +137,24 @@ mod provenance_tests {
         assert!(!cache.requires_proxy(ip, now + Duration::from_secs(60)));
         assert!(cache.entries.is_empty());
         assert!(cache.expiry.is_empty());
+    }
+
+    #[test]
+    fn verified_shared_ip_only_obeys_live_proxy_provenance() {
+        let mut cache = Provenance::default();
+        let now = Instant::now();
+        let ip = "8.8.8.42".parse().unwrap();
+        let a = Name::from_ascii("a.example.").unwrap();
+        let b = Name::from_ascii("b.example.").unwrap();
+        cache.observe(ip, &a, true, 10, now);
+        cache.observe(ip, &b, false, 60, now + Duration::from_secs(1));
+        assert!(cache.requires_proxy_for_verified(ip, now + Duration::from_secs(9)));
+        assert!(!cache.requires_proxy_for_verified(ip, now + Duration::from_secs(10)));
+        assert!(cache.requires_proxy(ip, now + Duration::from_secs(10)));
+        cache.observe(ip, &b, false, 60, now + Duration::from_secs(11));
+        assert!(!cache.requires_proxy_for_verified(ip, now + Duration::from_secs(11)));
+        cache.observe(ip, &a, true, 30, now + Duration::from_secs(12));
+        assert!(cache.requires_proxy_for_verified(ip, now + Duration::from_secs(13)));
     }
 
     #[test]

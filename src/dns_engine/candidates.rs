@@ -48,6 +48,27 @@ pub(crate) struct AnswerChain {
 }
 
 impl AnswerChain {
+    // An empty answer is definitive NODATA only with a covering SOA.
+    // Empty referrals, SERVFAIL and malformed chains do not revoke evidence.
+    pub(crate) fn confirmed_nodata(&self, message: &Message, query: &Query) -> bool {
+        if !self.addresses.is_empty() {
+            return false;
+        }
+        let terminal = self.aliases.last().unwrap_or(query.name());
+        let terminal = terminal.to_ascii().to_ascii_lowercase();
+        message.authorities.iter().any(|record| {
+            if record.dns_class != DNSClass::IN || !matches!(&record.data, RData::SOA(_)) {
+                return false;
+            }
+            let owner = record.name.to_ascii().to_ascii_lowercase();
+            owner == "."
+                || owner == terminal
+                || terminal
+                    .strip_suffix(&owner)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
+    }
+
     pub(crate) fn proxy_alias(&self, context: &Engine) -> bool {
         self.aliases.iter().any(|name| {
             let ascii = name.to_ascii();

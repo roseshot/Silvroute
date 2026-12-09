@@ -7,13 +7,20 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const FRESH_SECS: u64 = 30 * 24 * 60 * 60;
 const RETENTION_SECS: u64 = 90 * 24 * 60 * 60;
 const ACCESS_BUCKET_SECS: u64 = 60 * 60;
+const MAX_LEARNED_DOMAINS: usize = 65_536;
+const NS_RETRY_SECS: u64 = 5 * 60;
+const MAX_ANSWER_IPS: usize = 64;
+const MAX_ANSWER_ALIASES: usize = 32;
 const SEEDS: &str = "corporate-intelligence.json";
 const JOURNAL: &str = "corporate-attribution.jsonl";
 
@@ -135,6 +142,9 @@ struct Observation {
     ns_checked_at: Option<u64>,
     #[serde(default)]
     other_family: Option<DnsEvidence>,
+    // A definitive contrary DNS answer suspends even inherited seed policy.
+    #[serde(default)]
+    blocked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,6 +406,7 @@ struct History {
     roots: HashMap<Arc<str>, RootPolicy>,
     observations: HashMap<Arc<str>, Observation>,
     last_access: HashMap<Arc<str>, u64>,
+    ns_retry_after: HashMap<Arc<str>, u64>,
 }
 
 impl History {
@@ -571,6 +582,7 @@ pub(crate) struct Intelligence {
     asns: HashSet<u32>,
     infer_root_from_subdomain: bool,
     history: Mutex<History>,
+    storage_failed: AtomicBool,
     journal: PathBuf,
 }
 
@@ -636,11 +648,28 @@ impl Intelligence {
         let journal = root.join(JOURNAL);
         let mut history = HashMap::new();
         let mut access: HashMap<String, u64> = HashMap::new();
+        let mut complete_bytes = 0_u64;
+        let mut torn_tail = false;
         match File::open(&journal) {
             Ok(file) => {
-                for line in BufReader::new(file).lines() {
-                    let line = line.map_err(|_| "Unable to read corporate attribution journal.")?;
-                    match read_entry(&line)? {
+                let mut reader = BufReader::new(file);
+                let mut bytes = Vec::new();
+                loop {
+                    bytes.clear();
+                    let count = reader
+                        .read_until(b'\n', &mut bytes)
+                        .map_err(|_| "Unable to read corporate attribution journal.")?;
+                    if count == 0 {
+                        break;
+                    }
+                    if bytes.last() != Some(&b'\n') {
+                        torn_tail = true;
+                        break;
+                    }
+                    complete_bytes += count as u64;
+                    let line = std::str::from_utf8(&bytes)
+                        .map_err(|_| "Invalid UTF-8 in corporate journal.")?;
+                    match read_entry(line)? {
                         JournalEntry::Observation(event) => {
                             let last = access.entry(event.domain.clone()).or_default();
                             *last = (*last).max(event.observation.verified_at);
@@ -659,6 +688,13 @@ impl Intelligence {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err("Unable to read corporate attribution journal.".into()),
         }
+        if torn_tail {
+            // Only complete records survive a torn append. Preserve their
+            // history, but invalidate every learned authorization because the
+            // incomplete record may have been a revocation.
+            Self::recover_torn_tail(&journal, complete_bytes, &mut history)?;
+            eprintln!("Recovered incomplete corporate journal tail; revalidation required.");
+        }
         let mut intel = Self {
             domains: names(seeds.domains)?,
             cnames: names(seeds.cnames)?,
@@ -670,6 +706,7 @@ impl Intelligence {
             asns: seeds.asns.into_iter().collect(),
             infer_root_from_subdomain: seeds.infer_root_from_subdomain,
             history: Mutex::new(History::default()),
+            storage_failed: AtomicBool::new(false),
             journal,
         };
         // Parse the pinned PSL before entering the network runtime.
@@ -689,6 +726,49 @@ impl Intelligence {
         intel.prune_locked(&mut indexes, time)?;
         intel.history = Mutex::new(indexes);
         Ok(Some(intel))
+    }
+
+    fn recover_torn_tail(
+        journal: &Path,
+        complete_bytes: u64,
+        history: &mut HashMap<String, Observation>,
+    ) -> Result<(), String> {
+        let parent = journal.parent().ok_or("Invalid journal location.")?;
+        let mut replacement = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|_| "Unable to stage corporate journal recovery.")?;
+        let file = File::open(journal).map_err(|_| "Unable to open corporate journal.")?;
+        let copied = std::io::copy(&mut file.take(complete_bytes), &mut replacement)
+            .map_err(|_| "Unable to copy complete corporate journal records.")?;
+        if copied != complete_bytes {
+            return Err("Corporate journal changed during recovery.".into());
+        }
+        for (domain, observation) in history.iter_mut() {
+            observation.blocked = true;
+            observation.classification = Classification::Unknown;
+            observation.ips.clear();
+            observation.aliases.clear();
+            observation.other_family = None;
+            observation.nameservers.clear();
+            observation.ns_checked_at = None;
+            // Do not refresh either the evidence or the access timestamp.
+            let event = Event {
+                domain: domain.clone(),
+                observation: observation.clone(),
+            };
+            serde_json::to_writer(&mut replacement, &event)
+                .map_err(|_| "Unable to write corporate recovery record.")?;
+            replacement
+                .write_all(b"\n")
+                .map_err(|_| "Unable to write corporate recovery record.")?;
+        }
+        replacement
+            .as_file()
+            .sync_all()
+            .map_err(|_| "Unable to sync corporate journal recovery.")?;
+        replacement
+            .persist(journal)
+            .map_err(|_| "Unable to replace recovered corporate journal.")?;
+        Ok(())
     }
 
     fn install_observation(&self, history: &mut History, event: Event) {
@@ -720,9 +800,11 @@ impl Intelligence {
         }
         let mut timestamps = [None; 3];
         for (ips, aliases, verified_at) in observation.families() {
-            if history.family_authorized(&domain, ips, aliases, verified_at, |alias| {
-                suffix_matches(&self.cnames, alias)
-            }) {
+            if !observation.blocked
+                && history.family_authorized(&domain, ips, aliases, verified_at, |alias| {
+                    suffix_matches(&self.cnames, alias)
+                })
+            {
                 timestamps[family_index(ips)] = Some(verified_at);
             }
         }
@@ -775,11 +857,15 @@ impl Intelligence {
         for domain in &expired {
             history.remove(domain);
             history.last_access.remove(domain);
+            history.ns_retry_after.remove(domain);
         }
         Ok(expired.len())
     }
 
     pub(crate) fn prune(&self) {
+        if self.storage_failed.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut history) = self.history.lock()
             && let Err(error) = self.prune_locked(&mut history, now())
         {
@@ -788,6 +874,9 @@ impl Intelligence {
     }
 
     pub(crate) fn access_due(&self, domain: &str) -> bool {
+        if self.storage_failed.load(Ordering::Acquire) {
+            return false;
+        }
         let Some(domain) = host(domain) else {
             return false;
         };
@@ -829,8 +918,8 @@ impl Intelligence {
         if append_entry(&self.journal, &event).is_ok() {
             history.last_access.insert(Arc::from(domain), bucket);
         } else {
-            // Leave the durable timestamp unchanged and retry on the next visit.
-            eprintln!("Unable to persist corporate access time.");
+            self.storage_failed.store(true, Ordering::Release);
+            eprintln!("Unable to persist corporate access time; domain authorization suspended.");
         }
     }
 
@@ -869,19 +958,21 @@ impl Intelligence {
     }
 
     fn passive_matches(&self, entry: &Observation, time: u64, all: bool) -> bool {
-        (entry.fresh(time) && self.evidence_matches(&entry.ips, &entry.aliases, all))
-            || entry.other_family.as_ref().is_some_and(|other| {
-                time.checked_sub(other.verified_at)
-                    .is_some_and(|age| age < FRESH_SECS)
-                    && self.evidence_matches(&other.ips, &other.aliases, all)
-            })
+        !entry.blocked
+            && ((entry.fresh(time) && self.evidence_matches(&entry.ips, &entry.aliases, all))
+                || entry.other_family.as_ref().is_some_and(|other| {
+                    time.checked_sub(other.verified_at)
+                        .is_some_and(|age| age < FRESH_SECS)
+                        && self.evidence_matches(&other.ips, &other.aliases, all)
+                }))
     }
 
     fn verified_ns(&self, entry: &Observation, time: u64) -> bool {
-        entry
-            .ns_checked_at
-            .and_then(|checked| time.checked_sub(checked))
-            .is_some_and(|age| age < FRESH_SECS)
+        !entry.blocked
+            && entry
+                .ns_checked_at
+                .and_then(|checked| time.checked_sub(checked))
+                .is_some_and(|age| age < FRESH_SECS)
             && entry
                 .nameservers
                 .iter()
@@ -889,31 +980,41 @@ impl Intelligence {
     }
 
     pub(crate) fn domain_independent_direct(&self, domain: &str) -> bool {
-        if self.domain_seed(domain) {
-            return true;
-        }
         let Some(domain) = host(domain) else {
             return false;
         };
+        if self.storage_failed.load(Ordering::Acquire) {
+            return false;
+        }
         self.history.try_lock().ok().is_some_and(|history| {
-            history
-                .observations
-                .get(domain.as_str())
-                .is_some_and(|entry| self.verified_ns(entry, now()))
+            let entry = history.observations.get(domain.as_str());
+            !entry.is_some_and(|entry| entry.blocked)
+                && (self.domain_seed(&domain)
+                    || entry.is_some_and(|entry| self.verified_ns(entry, now())))
         })
     }
 
     fn domain_direct_at(&self, domain: &str, time: u64) -> bool {
-        if self.domain_seed(domain) {
-            return true;
-        }
         let Some(domain) = host(domain) else {
             return false;
         };
+        if self.storage_failed.load(Ordering::Acquire) {
+            return false;
+        }
         let Ok(history) = self.history.try_lock() else {
             return false;
         };
-        history.direct_at(&domain, time, self.infer_root_from_subdomain)
+        if history
+            .observations
+            .get(domain.as_str())
+            .is_some_and(|entry| entry.blocked)
+        {
+            return false;
+        }
+        self.domain_seed(&domain)
+            || ((history.observations.contains_key(domain.as_str())
+                || history.observations.len() < MAX_LEARNED_DOMAINS)
+                && history.direct_at(&domain, time, self.infer_root_from_subdomain))
     }
 
     pub(crate) fn domain_direct(&self, domain: &str) -> bool {
@@ -927,12 +1028,22 @@ impl Intelligence {
         let Some(domain) = host(domain) else {
             return false;
         };
-        if self.domain_seed(&domain) || suffix_matches(&self.cnames, &domain) {
-            return true;
+        if self.storage_failed.load(Ordering::Acquire) {
+            return false;
         }
         let Ok(history) = self.history.try_lock() else {
             return false;
         };
+        if history
+            .observations
+            .get(domain.as_str())
+            .is_some_and(|entry| entry.blocked)
+        {
+            return false;
+        }
+        if self.domain_seed(&domain) || suffix_matches(&self.cnames, &domain) {
+            return true;
+        }
         if let Some(&last) = history.last_access.get(domain.as_str()) {
             if expired_access(last, time) {
                 return false;
@@ -951,7 +1062,8 @@ impl Intelligence {
         }
         // An unseen sibling still requires a fresh root policy and the
         // configured inheritance setting; stale siblings cannot authorize it.
-        history.direct_at(&domain, time, self.infer_root_from_subdomain)
+        history.observations.len() < MAX_LEARNED_DOMAINS
+            && history.direct_at(&domain, time, self.infer_root_from_subdomain)
     }
 
     pub(crate) fn dns_direct(&self, domain: &str) -> bool {
@@ -962,8 +1074,7 @@ impl Intelligence {
         let Some(domain) = host(domain) else {
             return;
         };
-        // Permanent seed matches need no per-domain learning or journal write.
-        if self.domain_seed(&domain)
+        if self.storage_failed.load(Ordering::Acquire)
             || ips.is_empty()
             || ips.iter().any(|ip| ip.is_ipv4() != ips[0].is_ipv4())
         {
@@ -975,6 +1086,10 @@ impl Intelligence {
         let mut aliases: Vec<_> = aliases.iter().filter_map(|alias| host(alias)).collect();
         aliases.sort_unstable();
         aliases.dedup();
+        if ips.len() > MAX_ANSWER_IPS || aliases.len() > MAX_ANSWER_ALIASES {
+            self.revoke_at(&domain, None, time);
+            return;
+        }
         let Ok(mut history) = self.history.lock() else {
             return;
         };
@@ -988,6 +1103,13 @@ impl Intelligence {
             return;
         }
         let old = history.observations.get(domain.as_str());
+        // Verified seeds need no positive per-host learning unless clearing
+        // an existing exception.
+        if old.is_none()
+            && (self.domain_seed(&domain) || history.observations.len() >= MAX_LEARNED_DOMAINS)
+        {
+            return;
+        }
         let same_family = |addresses: &[IpAddr]| {
             addresses
                 .first()
@@ -1006,7 +1128,7 @@ impl Intelligence {
                         && other.aliases == aliases
                 })
             };
-            if unchanged {
+            if unchanged && !old.blocked {
                 return;
             }
         }
@@ -1028,6 +1150,7 @@ impl Intelligence {
             nameservers,
             ns_checked_at,
             other_family,
+            blocked: false,
         };
         if self.passive_matches(&observation, time, false) || self.verified_ns(&observation, time) {
             observation.classification = Classification::CnLinked;
@@ -1041,17 +1164,123 @@ impl Intelligence {
         );
     }
 
+    // NXDOMAIN, a policy-conflicting CNAME or non-public address revokes
+    // the entire dynamic binding. Confirmed NODATA only revokes its family.
+    fn revoke_at(&self, domain: &str, ipv6: Option<bool>, time: u64) {
+        if self.storage_failed.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(domain) = host(domain) else {
+            return;
+        };
+        let Ok(mut history) = self.history.lock() else {
+            return;
+        };
+        let old = history.observations.get(domain.as_str());
+        let mut observation = if let Some(old) = old {
+            old.clone()
+        } else {
+            if ipv6.is_some()
+                || !(self.domain_seed(&domain)
+                    || suffix_matches(&self.cnames, &domain)
+                    || history.direct_at(&domain, time, self.infer_root_from_subdomain))
+            {
+                return;
+            }
+            if history.observations.len() >= MAX_LEARNED_DOMAINS {
+                // Cannot safely store a required contrary exception. Suspend
+                // domain authorization rather than ignore the revocation.
+                self.storage_failed.store(true, Ordering::Release);
+                eprintln!("Corporate learning capacity reached; domain authorization suspended.");
+                return;
+            }
+            Observation {
+                classification: Classification::Unknown,
+                ips: Vec::new(),
+                aliases: Vec::new(),
+                verified_at: time,
+                nameservers: Vec::new(),
+                ns_checked_at: None,
+                other_family: None,
+                blocked: false,
+            }
+        };
+        if let Some(ipv6) = ipv6 {
+            let primary = observation
+                .ips
+                .first()
+                .is_some_and(|ip| ip.is_ipv6() == ipv6);
+            let secondary = observation.other_family.as_ref().is_some_and(|other| {
+                other.ips.first().is_some_and(|ip| ip.is_ipv6() == ipv6)
+            });
+            if primary {
+                if let Some(other) = observation.other_family.take() {
+                    observation.ips = other.ips;
+                    observation.aliases = other.aliases;
+                    observation.verified_at = other.verified_at;
+                } else {
+                    observation.ips.clear();
+                    observation.aliases.clear();
+                    observation.verified_at = time;
+                }
+            } else if secondary {
+                observation.other_family = None;
+            } else {
+                return;
+            }
+        } else {
+            if observation.blocked {
+                return;
+            }
+            observation.ips.clear();
+            observation.aliases.clear();
+            observation.other_family = None;
+            observation.nameservers.clear();
+            observation.ns_checked_at = None;
+            observation.verified_at = time;
+            observation.blocked = true;
+        }
+        observation.classification = if self.passive_matches(&observation, time, false)
+            || self.verified_ns(&observation, time)
+        {
+            Classification::CnLinked
+        } else {
+            Classification::Unknown
+        };
+        self.persist(
+            &mut history,
+            Event {
+                domain,
+                observation,
+            },
+        );
+    }
+
+    pub(crate) fn revoke(&self, domain: &str, ipv6: Option<bool>) {
+        self.revoke_at(domain, ipv6, now());
+    }
+
     // Only unknown, currently observed names need active investigation. A model
     // ranks the queue; it never changes a classification or enters the fast path.
     pub(crate) fn probe_score(&self, domain: &str) -> Option<f32> {
-        if !self.active_dns || self.nameservers.is_empty() || self.domain_seed(domain) {
+        if self.storage_failed.load(Ordering::Acquire)
+            || !self.active_dns
+            || self.nameservers.is_empty()
+            || self.domain_seed(domain)
+        {
             return None;
         }
         let domain = host(domain)?;
         let history = self.history.try_lock().ok()?;
         let entry = history.observations.get(domain.as_str())?;
         let time = now();
-        if !entry.fresh(time)
+        if history
+            .ns_retry_after
+            .get(domain.as_str())
+            .is_some_and(|&retry| retry > time)
+            || entry.blocked
+            || entry.ips.is_empty()
+            || !entry.fresh(time)
             || self.passive_matches(entry, time, false)
             || entry
                 .ns_checked_at
@@ -1065,7 +1294,22 @@ impl Intelligence {
         }))
     }
 
+    pub(crate) fn ns_failed(&self, domain: &str) {
+        if let Some(domain) = host(domain)
+            && let Ok(mut history) = self.history.lock()
+            && history.observations.contains_key(domain.as_str())
+        {
+            history.ns_retry_after.insert(
+                Arc::from(domain.as_str()),
+                now().saturating_add(NS_RETRY_SECS),
+            );
+        }
+    }
+
     pub(crate) fn observe_ns(&self, domain: &str, nameservers: &[String]) {
+        if self.storage_failed.load(Ordering::Acquire) {
+            return;
+        }
         let Some(domain) = host(domain) else {
             return;
         };
@@ -1075,10 +1319,17 @@ impl Intelligence {
         let Some(mut observation) = history.observations.get(domain.as_str()).cloned() else {
             return;
         };
+        if observation.blocked || observation.ips.is_empty() {
+            return;
+        }
         observation.nameservers = nameservers.iter().filter_map(|ns| host(ns)).collect();
         observation.nameservers.sort_unstable();
         observation.nameservers.dedup();
+        if observation.nameservers.len() > MAX_ANSWER_ALIASES {
+            return;
+        }
         let time = now();
+        history.ns_retry_after.remove(domain.as_str());
         observation.ns_checked_at = Some(time);
         observation.classification = if self.verified_ns(&observation, time)
             || self.passive_matches(&observation, time, false)
@@ -1097,11 +1348,16 @@ impl Intelligence {
     }
 
     fn persist(&self, history: &mut History, event: Event) {
+        if self.storage_failed.load(Ordering::Acquire) {
+            return;
+        }
         if append_entry(&self.journal, &event).is_ok() {
             self.install_observation(history, event);
         } else {
-            history.remove(&event.domain);
-            eprintln!("Unable to persist corporate attribution; learned authorization withheld.");
+            // Removing a failed member alone could re-enable its inherited
+            // root policy. Suspend all domain learning until storage recovery.
+            self.storage_failed.store(true, Ordering::Release);
+            eprintln!("Unable to persist corporate attribution; domain authorization suspended.");
         }
     }
 
@@ -1250,11 +1506,7 @@ mod tests {
     #[test]
     fn cname_root_groups_preserve_verified_alias_scope() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(SEEDS),
-            r#"{"cnames":["edge.example.net"]}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.path().join(SEEDS), r#"{"cnames":["edge.example.net"]}"#).unwrap();
         let intel = Intelligence::open(dir.path()).unwrap().unwrap();
         let ip = "9.9.9.9".parse().unwrap();
         for (domain, alias, time) in [
@@ -1287,7 +1539,9 @@ mod tests {
         let mut history = intel.history.lock().unwrap();
         assert_eq!(history.infrastructure[&key].domains.len(), 3);
         assert_eq!(
-            intel.prune_locked(&mut history, 20 + RETENTION_SECS).unwrap(),
+            intel
+                .prune_locked(&mut history, 20 + RETENTION_SECS)
+                .unwrap(),
             2
         );
         assert_eq!(history.infrastructure[&key].domains.len(), 1);
@@ -1335,6 +1589,82 @@ mod tests {
         assert!(!intel.domain_direct_at("foreign.example.com", 31));
         assert!(intel.domain_direct_at("media.example.com", 31));
         assert!(!intel.domain_direct_at("unrelated.com", 31));
+    }
+
+    #[test]
+    fn failed_durable_revocation_disables_domain_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SEEDS), r#"{"prefixes":["8.8.8.0/24"]}"#).unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let domain = "api.example.com";
+        intel.observe_at(domain, &[], &["8.8.8.42".parse().unwrap()], 10);
+        assert!(intel.dns_direct_at(domain, 11));
+        std::fs::remove_file(dir.path().join(JOURNAL)).unwrap();
+        std::fs::create_dir(dir.path().join(JOURNAL)).unwrap();
+        intel.revoke_at(domain, None, 12);
+        assert!(intel.storage_failed.load(Ordering::Acquire));
+        assert!(!intel.dns_direct_at(domain, 13));
+        assert!(!intel.domain_direct_at(domain, 13));
+    }
+
+    #[test]
+    fn torn_tail_preserves_complete_history_but_suspends_learned_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SEEDS), r#"{"prefixes":["8.8.8.0/24"]}"#).unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let ip = "8.8.8.42".parse().unwrap();
+        let domain = "api.example.com";
+        intel.observe_at(domain, &[], &[ip], 10);
+        assert!(intel.dns_direct_at(domain, 11));
+        drop(intel);
+        OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(JOURNAL))
+            .unwrap()
+            .write_all(b"{\"domain\":\"api.example.com\",")
+            .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.dns_direct_at(domain, 11));
+        let log = std::fs::read_to_string(dir.path().join(JOURNAL)).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.lines().all(|line| read_entry(line).is_ok()));
+        assert!(log.contains("8.8.8.42"));
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.dns_direct_at(domain, 11));
+        intel.observe_at(domain, &[], &[ip], 12);
+        assert!(intel.dns_direct_at(domain, 13));
+    }
+
+    #[test]
+    fn definitive_dns_revocation_survives_restart_and_clears_on_new_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SEEDS),
+            r#"{"prefixes":["8.8.8.0/24","2606:4700::/32"],"infer_root_from_subdomain":true,"domains":["seed.example.com"]}"#,
+        )
+        .unwrap();
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        let domain = "api.example.com";
+        let ipv4 = "8.8.8.42".parse().unwrap();
+        let ipv6 = "2606:4700::42".parse().unwrap();
+        intel.observe_at(domain, &[], &[ipv4], 10);
+        intel.observe_at(domain, &[], &[ipv6], 11);
+        intel.revoke_at(domain, Some(true), 12);
+        assert!(intel.dns_direct_at(domain, 13));
+        intel.revoke_at(domain, None, 14);
+        assert!(!intel.dns_direct_at(domain, 15));
+        assert!(!intel.domain_direct_at(domain, 15));
+        intel.revoke_at("seed.example.com", None, 16);
+        assert!(!intel.dns_direct_at("seed.example.com", 17));
+        drop(intel);
+        let intel = Intelligence::open(dir.path()).unwrap().unwrap();
+        assert!(!intel.dns_direct_at(domain, 18));
+        assert!(!intel.dns_direct_at("seed.example.com", 18));
+        intel.observe_at(domain, &[], &[ipv4], 19);
+        intel.observe_at("seed.example.com", &[], &[ipv4], 19);
+        assert!(intel.dns_direct_at(domain, 20));
+        assert!(intel.dns_direct_at("seed.example.com", 20));
     }
 
     #[test]
@@ -1526,8 +1856,12 @@ mod tests {
         let ips = ["9.9.9.9".parse().unwrap()];
         intel.observe("api.example", &[], &ips);
         assert_eq!(intel.probe_score("api.example"), Some(0.5));
+        intel.ns_failed("api.example");
+        assert!(intel.probe_score("api.example").is_none());
         intel.observe_ns("api.example", &["a.ns.example".into()]);
         assert!(intel.domain_direct("api.example"));
+        assert!(intel.domain_independent_direct("api.example"));
+        intel.ns_failed("api.example");
         assert!(intel.domain_independent_direct("api.example"));
         assert_eq!(
             intel.history.lock().unwrap().observations["api.example"].classification,
